@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-秒点规划器 v1.20.1
+秒点规划器 v1.20.2
 根据每个账号当前秒点余额，模拟并生成「点赞 / 登录领奖 / 复制转账 / 打包」的执行方案。
 用 Python 3.12 + tkinter，可打包为单文件 exe。
 """
@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.20.1"
+VERSION = "1.20.2"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1401,9 +1401,11 @@ class App(tk.Tk):
                  fg="#9FB3CC", font=(FONT, 9)).pack(anchor="w")
         right = tk.Frame(head, bg=C_NAVY)
         right.pack(side="right", padx=(0, 14))
-        # 顶部只保留一个入口：所有更新信息与操作都在独立窗口里
+        # 版本号单独展示；「检查更新」是明确的可点入口，一眼就能看出来
+        tk.Label(right, text="当前版本 v%s" % APP_VERSION, bg=C_NAVY, fg="#9FB3CC",
+                 font=(FONT, 9)).pack(side="left", padx=(0, 10))
         self.update_entry = self._header_button(
-            right, "v%s · 更新" % APP_VERSION, self._open_update_window)
+            right, "检查更新", self._open_update_window)
         self.update_entry.pack(side="left", padx=(0, 6))
         self.update_win = None
         # 更新窗口内容先记在缓存里：启动检查可能在窗口创建前就拿到结果，
@@ -3884,7 +3886,10 @@ class App(tk.Tk):
     def _set_update_entry_alert(self, on):
         e = getattr(self, "update_entry", None)
         if e is not None:
-            e.config(fg="#FBBF24" if on else "#E2E8F0")
+            # 发现新版本：按钮文字直接写清楚「有新版本」，并高亮；否则恢复普通入口
+            e.config(text="检查更新（有新版本）" if on else "检查更新",
+                     fg="#FBBF24" if on else "#E2E8F0",
+                     bg="#7C2D12" if on else "#334155")
 
     def _check_update(self, manual=False):
         cfg = load_update_config()

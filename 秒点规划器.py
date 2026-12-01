@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-秒点规划器 v1.20.0
+秒点规划器 v1.20.1
 根据每个账号当前秒点余额，模拟并生成「点赞 / 登录领奖 / 复制转账 / 打包」的执行方案。
 用 Python 3.12 + tkinter，可打包为单文件 exe。
 """
@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.20.0"
+VERSION = "1.20.1"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -500,14 +500,20 @@ def _init_work_state(p, works=None):
             for i in range(max(1, int(p["work_count"])))]
 
 
-def simulate_small(ac, p, start_day=1, rest_days=None, cal=None, work_state=None, today_ops=None):
+def simulate_small(ac, p, start_day=1, rest_days=None, cal=None, work_state=None,
+                   today_ops=None, day_work_used=None, copy_ptr=None):
     """模拟一个小号。返回 (copies, daily_events, author_income, end_balance, login_used, queue)
     start_day: 方案起始的真实日历日（今天几号），所有 day 均为日历日。
     rest_days: 周日集合，这些天零收入（不点赞、不登录、不复制），但秒点照常过期。
     cal: {"year","month","days"} 日历信息，供过期标注跨月显示真实日期；缺省按「N日」标注。
     work_state: 大号作品状态（跨小号共享、原地累计复制次数）；缺省按作品数生成。
-    today_ops: 今日已手动做过的操作 {"like": bool, "copy": int}；首日跳过相应安排，
-               避免与用户已经点过的快捷操作重复加/扣秒点（余额本身已含手动变动）。
+    today_ops: 今日已手动做过的操作 {"like": bool, "copy": int, "copy_works": list}；
+               首日跳过相应安排，避免与用户已经点过的快捷操作重复加/扣秒点。
+
+    复制规则（跨号共享）：一个号一天最多复制 1 个作品；同一天一个作品只能被 1 个号复制；
+    连续复制轮换到不同作品。
+    day_work_used: 跨号共享 {日: set(作品index0基)}，记录当天已被占用的作品。
+    copy_ptr: 跨号共享轮换指针 [int]，保证连续复制落到不同作品、累计次数尽量均衡。
     """
     rest_days = rest_days or set()
     today_ops = today_ops or {}
@@ -517,9 +523,10 @@ def simulate_small(ac, p, start_day=1, rest_days=None, cal=None, work_state=None
     # 负余额=欠费：如实记为债务，后续收益须先偿还，不能用「从0开始」抹掉
     debt = max(0.0, -float(ac.get("balance", 0)))
     queue = _initial_queue(ac, p, start_day)  # 勾选今晚过期则余额均分7份、每天过期一份
+    day_work_used = day_work_used if day_work_used is not None else {}
+    copy_ptr = copy_ptr if copy_ptr is not None else [0]
     copies = []       # (day, work_index_1based)
     events = []       # 每日事件 list of (day, action, amount, balance)
-    ptr = 0
     work_count = max(1, p["work_count"])
     work_state = work_state if work_state is not None else _init_work_state(p)
     limit = int(p.get("copy_limit", DEFAULTS["copy_limit"]))
@@ -572,28 +579,29 @@ def simulate_small(ac, p, start_day=1, rest_days=None, cal=None, work_state=None
                 label += "(其中%g还欠费)" % round(pay, 2)
             events.append((d, label, round(gain + pay, 2), now))
 
-            made = 0
+            # 复制规则：一个号一天最多复制 1 个作品；同一天一个作品只能被 1 个号复制；
+            # 连续复制轮换到不同作品（day_work_used / copy_ptr 跨号共享）。
             # 说明：手动复制时余额已实时扣减，方案从扣后余额出发，不会重复扣点；
             # 今日已复制次数只在方案文本里「体现」，不在这里再减一次（否则重复计算）。
-            while price > 0 and _total(queue) >= price:
-                # 只复制「在售且未达40次」的作品；满40次的下线，避免大号白干
+            used = day_work_used.setdefault(d, set())
+            # 首日若该号今天已手动复制过，则不再给它安排复制（避免一天两次）
+            skip_copy = bool(is_first and today_ops.get("copy", 0))
+            if (not skip_copy) and price > 0 and _total(queue) >= price:
+                # 在售、未满40次、且今天没被其他号占用的作品
                 avail = [i for i, w in enumerate(work_state)
-                         if w["active"] and w["copies"] < limit]
-                if not avail:
-                    break  # 全部作品已满，停止复制（提示需发布新作品）
-                wi = avail[ptr % len(avail)]
-                queue = _consume(queue, price)
-                copies.append((d, wi + 1))
-                wname = work_state[wi]["name"]
-                work_state[wi]["copies"] += 1
-                work_state[wi].setdefault("_log", []).append(int(d))  # 供方案每日推进作品次数
-                if work_state[wi]["copies"] >= limit:
-                    work_state[wi]["active"] = False
-                events.append((d, "复制→%s" % wname, -price, _bal()))
-                ptr += 1
-                made += 1
-                if made > 1000:  # 保险
-                    break
+                         if w["active"] and w["copies"] < limit and i not in used]
+                if avail:
+                    wi = avail[copy_ptr[0] % len(avail)]
+                    copy_ptr[0] += 1
+                    queue = _consume(queue, price)
+                    copies.append((d, wi + 1))
+                    wname = work_state[wi]["name"]
+                    work_state[wi]["copies"] += 1
+                    work_state[wi].setdefault("_log", []).append(int(d))  # 供方案每日推进作品次数
+                    if work_state[wi]["copies"] >= limit:
+                        work_state[wi]["active"] = False
+                    events.append((d, "复制→%s" % wname, -price, _bal()))
+                    used.add(wi)
 
     author_income = len(copies) * price * (1 - p["copy_fee_pct"] / 100.0)
     # 剩余批次 [(获得日, 剩余点)]：获得日+有效期=过期日，供到期预警
@@ -721,12 +729,22 @@ def build_plan(accounts, p, ctx=None, pack_on_start=False, works=None,
     cal = {"year": ctx["year"], "month": ctx["month"], "days": ctx["days_in_month"]}
     work_state = _init_work_state(p, works)
     copy_limit = int(p.get("copy_limit", DEFAULTS["copy_limit"]))
+    # 复制规则跨号共享：同一天一个作品只被1个号复制；轮换指针避免连续选同一作品。
+    day_work_used = {}
+    copy_ptr = [0]
+    # 首日：把用户今天已手动复制过的作品先标记为占用，其他号首日不会重复复制同一作品
+    for _note, _ops in today_ops.items():
+        for _wn in (_ops.get("copy_works") or []):
+            for _i, _w in enumerate(work_state):
+                if _w["name"] == _wn:
+                    day_work_used.setdefault(start_day, set()).add(_i)
     small_results = []
     income_by_day = {}
     for ac in smalls:
         copies, ev, author_income, endbal, login_used, q = simulate_small(
             ac, p, start_day, rest_days, cal=cal, work_state=work_state,
-            today_ops=today_ops.get(ac["note"], {}))
+            today_ops=today_ops.get(ac["note"], {}),
+            day_work_used=day_work_used, copy_ptr=copy_ptr)
         small_results.append((ac, copies, ev, author_income, endbal, login_used, q))
         per = p["work_price"] * (1 - p["copy_fee_pct"] / 100.0)
         for d, wi in copies:
@@ -930,7 +948,8 @@ def build_plan(accounts, p, ctx=None, pack_on_start=False, works=None,
                     txt = "  "
             if txt.strip():
                 sec_copy.append(txt)
-            sec_copy.append("  （在售作品轮换，同一账号不会连续复制同一个作品）")
+            sec_copy.append("  （复制规则：一个号一天最多复制 1 次；同一天一个作品只被 1 个号复制；"
+                            "连续复制轮换到不同作品）")
         else:
             sec_copy.append("  当前余额不足定价 %d，需先攒点。" % p["work_price"])
         sec_copy.append("")
@@ -1070,12 +1089,17 @@ def _eval_price(accounts, p, ctx, price, works=None):
     waste = 0.0
     copies = 0
     income = 0.0
+    # 复制规则跨号共享：同一天一个作品只被1个号复制、连续轮换（与正式方案一致）
+    day_work_used = {}
+    copy_ptr = [0]
     for ac in accounts:
         if ac["role"] != "small":
             continue
         # 每个小号用独立作品副本评估（互不影响），并计入40次上限造成的复制损失
         ws = _init_work_state(pp, works)
-        cp, ev, ai, _eb, _lu, _q = simulate_small(ac, pp, start_day, rest_days, cal=cal, work_state=ws)
+        cp, ev, ai, _eb, _lu, _q = simulate_small(
+            ac, pp, start_day, rest_days, cal=cal, work_state=ws,
+            day_work_used=day_work_used, copy_ptr=copy_ptr)
         copies += len(cp)
         income += ai
         for _d, act, amt, _bal in ev:
@@ -2322,6 +2346,8 @@ class App(tk.Tk):
                        int(self.param_vars["work_price"].get() or 0),
                        int(self.param_vars["work_price"].get() or 0)
                        * (1 - float(self.param_vars["copy_fee_pct"].get() or 0) / 100.0))
+            head += " 复制规则：一个号一天最多复制 1 次；同一天一个作品只被 1 个号复制，"
+            head += "今天已有人复制的作品不会出现在选择列表里。"
             if liked or copied:
                 head += " 今天已记过%s（每个号一天只能记一次，如需更正请点撤回）。" % (
                     "、".join(x for x, y in (("点赞", liked), ("复制", copied)) if y))
@@ -2385,12 +2411,13 @@ class App(tk.Tk):
 
     def _today_manual_ops(self):
         """从操作记录提取「今天已手动做过什么」，供生成方案首日跳过、避免重复安排。
-        返回 {账号备注: {"like": bool, "copy": int, "publish": bool}}；撤回的不算。
-        记录永久保留在 change_log，本方法只读不改。"""
+        返回 {账号备注: {"like": bool, "copy": int, "publish": bool, "copy_works": [作品名]}}；
+        撤回的不算。记录永久保留在 change_log，本方法只读不改。"""
         out = {}
         for e in self._active_manual_entries():
             note = e.get("note", "")
-            slot = out.setdefault(note, {"like": False, "copy": 0, "publish": False})
+            slot = out.setdefault(note, {"like": False, "copy": 0, "publish": False,
+                                         "copy_works": []})
             k = self._op_kind(e)
             if k == "like":
                 slot["like"] = True
@@ -2398,6 +2425,19 @@ class App(tk.Tk):
                 slot["publish"] = True
             elif k == "copy":
                 slot["copy"] += 1
+                wn = e.get("work_name", "")
+                if wn and wn not in slot["copy_works"]:
+                    slot["copy_works"].append(wn)
+        return out
+
+    def _today_copied_works(self):
+        """今天已经被某个号复制过的作品名集合（撤回的不算）。
+        规则：同一个作品一天只能被一个号复制，后续号必须换其他作品。"""
+        out = set()
+        for e in self._active_manual_entries(kind="copy"):
+            wn = e.get("work_name", "")
+            if wn:
+                out.add(wn)
         return out
 
     def _log_manual(self, note, delta, reason, big_gain=0.0, work_name="",
@@ -2512,14 +2552,22 @@ class App(tk.Tk):
             messagebox.showwarning("没有作品", "请先在「大号作品」里添加作品。", parent=self)
             return
         limit = int(DEFAULTS["copy_limit"])
-        avail = [w for w in works if w["copies"] < limit]
+        copied_today = self._today_copied_works()
+        # 规则：同一天一个作品只能被一个号复制；已复制过的作品今天不再可选
+        avail = [w for w in works if w["copies"] < limit and w["name"] not in copied_today]
         if not avail:
-            messagebox.showwarning("作品已满",
-                                   "全部作品累计复制已达 %d 次，继续复制大号收不到秒点；请先点「发布应用」上新作品。"
-                                   % limit, parent=self)
+            if copied_today and any(w["copies"] < limit for w in works):
+                self._refresh_quick_hint(
+                    "⚠ 今天「%s」已被其他号复制过；按规则一个作品一天只能被一个号复制，"
+                    "请换另一个作品，或明天再复制。若已复制错请撤回后重记。"
+                    % "、".join(sorted(copied_today)))
+            else:
+                messagebox.showwarning("作品已满",
+                                       "全部作品累计复制已达 %d 次，继续复制大号收不到秒点；请先点「发布应用」上新作品。"
+                                       % limit, parent=self)
             return
         # 弹出选择作品
-        choice = self._ask_copy_work(avail, limit)
+        choice = self._ask_copy_work(avail, limit, copied_today)
         if not choice:
             return
         work = choice
@@ -2737,8 +2785,10 @@ class App(tk.Tk):
         self._refresh_quick_hint("已撤回：%s（原记录保留，明细中可核对反向流水）%s。"
                                  % (str(picked[0].get("reason", ""))[:30], extra))
 
-    def _ask_copy_work(self, avail, limit):
-        """简易对话框：选择一个作品（含当前累计次数），返回该作品 dict。"""
+    def _ask_copy_work(self, avail, limit, copied_today=None):
+        """简易对话框：选择一个作品（含当前累计次数），返回该作品 dict。
+        copied_today: 今天已被其他号复制过的作品名——规则要求一天一个作品只被一个号复制。"""
+        copied_today = copied_today or set()
         win = tk.Toplevel(self)
         win.title("选择复制的作品")
         win.transient(self)
@@ -2747,7 +2797,12 @@ class App(tk.Tk):
         tk.Label(win, text="选择小号刚复制的大号作品", font=(FONT, 11, "bold"),
                  bg=C_SURFACE, fg=C_INK).pack(padx=18, pady=(14, 6))
         tk.Label(win, text="累计已满 %d 次的作品不会出现在列表里（复制也收不到点）。" % limit,
-                 font=(FONT, 9), bg=C_SURFACE, fg=C_MUTED).pack(padx=18, pady=(0, 8))
+                 font=(FONT, 9), bg=C_SURFACE, fg=C_MUTED).pack(padx=18, pady=(0, 2))
+        if copied_today:
+            tk.Label(win, text="今天已被复制的作品也不列出：%s（一个作品一天只能被一个号复制）"
+                     % "、".join(sorted(copied_today)),
+                     font=(FONT, 9), bg=C_SURFACE, fg="#B54708", wraplength=380,
+                     justify="left").pack(padx=18, pady=(0, 6))
         opts = ["%s（已复制 %d 次）" % (w["name"], w["copies"]) for w in avail]
         name_to_opt = {w["name"]: o for w, o in zip(avail, opts)}
         cb = ttk.Combobox(win, values=opts, state="readonly", width=28)

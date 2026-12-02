@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-秒点规划器 v1.21.0
+秒点规划器 v1.21.1
 根据每个账号当前秒点余额，模拟并生成「点赞 / 登录领奖 / 复制转账 / 打包」的执行方案。
 用 Python 3.12 + tkinter，可打包为单文件 exe。
 """
@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.21.0"
+VERSION = "1.21.1"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1183,12 +1183,18 @@ def _center_window(win, parent=None, width=None, height=None):
     """
     try:
         win.update_idletasks()
-        w = width or win.winfo_width()
-        h = height or win.winfo_height()
+        # 窗口还没真正映射时 winfo_width/height 只有 1，此时改用「内容需要的尺寸」，
+        # 避免高 DPI / 大字体下按固定尺寸开窗把底部按钮挤出可视区。
+        w = width or (win.winfo_width() if win.winfo_width() > 10 else win.winfo_reqwidth())
+        h = height or (win.winfo_height() if win.winfo_height() > 10 else win.winfo_reqheight())
         if w < 10:
             w = 800
         if h < 10:
             h = 600
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        # 高于屏幕可用高度时收一点，保证标题栏和底部按钮都在屏内
+        if h > sh - 80:
+            h = max(420, sh - 80)
         if parent is not None:
             parent.update_idletasks()
             px, py = parent.winfo_rootx(), parent.winfo_rooty()
@@ -1196,7 +1202,6 @@ def _center_window(win, parent=None, width=None, height=None):
             x = px + (pw - w) // 2
             y = py + (ph - h) // 2
         else:
-            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
             x = (sw - w) // 2
             y = (sh - h) // 2
         x = max(0, x)
@@ -3925,7 +3930,8 @@ class App(tk.Tk):
         win = tk.Toplevel(self)
         win.title("检查更新")
         win.configure(bg=C_SURFACE)
-        win.resizable(False, False)
+        win.resizable(True, True)   # 允许拉伸：高 DPI/大字体下也能看到全部按钮
+        win.minsize(660, 520)
         win.protocol("WM_DELETE_WINDOW", win.withdraw)
 
         head = tk.Frame(win, bg=C_NAVY, height=52)
@@ -3935,6 +3941,24 @@ class App(tk.Tk):
                  font=(FONT, 13, "bold")).pack(side="left", padx=18)
         tk.Label(head, text="更新信息集中在这里，不遮挡主界面", bg=C_NAVY,
                  fg="#9FB3CC", font=(FONT, 9)).pack(side="left")
+
+        # 底部按钮先占位（side="bottom"）：无论窗口多高、字体多大，按钮都不会被挤掉
+        bar = tk.Frame(win, bg=C_SURFACE)
+        bar.pack(side="bottom", fill="x", padx=16, pady=(8, 14))
+        self.uw_check = ttk.Button(bar, text="检查更新",
+                                   command=lambda: self._check_update(manual=True))
+        self.uw_check.pack(side="left")
+        self.uw_restore = ttk.Button(bar, text="恢复默认更新地址",
+                                     command=self._restore_default_source)
+        self.uw_now = ttk.Button(bar, text="立即更新", style="Primary.TButton",
+                                 command=self._start_download, state="disabled")
+        self.uw_now.pack(side="left", padx=(10, 0))
+        self.uw_skip = ttk.Button(bar, text="跳过此版本",
+                                  command=self._on_skip, state="disabled")
+        self.uw_skip.pack(side="left", padx=(8, 0))
+        self.uw_later = ttk.Button(bar, text="稍后再说",
+                                   command=self._on_later, state="disabled")
+        self.uw_later.pack(side="left", padx=(8, 0))
 
         box = tk.Frame(win, bg=C_SURFACE, highlightthickness=1,
                        highlightbackground=C_BORDER)
@@ -3957,7 +3981,7 @@ class App(tk.Tk):
         tk.Label(box, text="版本说明", bg=C_SURFACE, fg=C_MUTED,
                  font=(FONT, 9, "bold")).pack(anchor="w", padx=16, pady=(8, 2))
         self.uw_notes = scrolledtext.ScrolledText(
-            box, height=5, wrap="word", font=(FONT, 9), bg="#FFFFFF", fg=C_INK,
+            box, height=4, wrap="word", font=(FONT, 9), bg="#FFFFFF", fg=C_INK,
             relief="flat", borderwidth=1, highlightbackground=C_BORDER)
         self.uw_notes.pack(fill="both", expand=True, padx=16)
         self.uw_notes.configure(state="disabled")
@@ -3971,21 +3995,11 @@ class App(tk.Tk):
                                      mode="determinate", maximum=1)
         self.uw_pb.pack(fill="x", pady=(4, 0))
 
-        bar = tk.Frame(win, bg=C_SURFACE)
-        bar.pack(fill="x", padx=16, pady=(4, 14))
-        self.uw_check = ttk.Button(bar, text="检查更新",
-                                   command=lambda: self._check_update(manual=True))
-        self.uw_check.pack(side="left")
-        self.uw_restore = ttk.Button(bar, text="恢复默认更新地址",
-                                     command=self._restore_default_source)
-        self.uw_now = ttk.Button(bar, text="立即更新", style="Primary.TButton",
-                                 command=self._start_download, state="disabled")
-        self.uw_skip = ttk.Button(bar, text="跳过此版本",
-                                  command=self._on_skip, state="disabled")
-        self.uw_later = ttk.Button(bar, text="稍后再说",
-                                   command=self._on_later, state="disabled")
         self._uw_apply_state()
-        _center_window(win, parent=self, width=640, height=520)
+        # 高度取「内容实际需要的高度」，保证底部「立即更新」等按钮完整可见
+        win.update_idletasks()
+        need_h = max(560, int(win.winfo_reqheight()))
+        _center_window(win, parent=self, width=680, height=need_h)
         win.withdraw()
         return win
 
@@ -4010,7 +4024,7 @@ class App(tk.Tk):
         if rest is not None:
             if load_update_config().get("source"):
                 if not rest.winfo_manager():
-                    rest.pack(side="left", padx=8)
+                    rest.pack(side="right")
             else:
                 rest.pack_forget()
 
@@ -4111,7 +4125,7 @@ class App(tk.Tk):
                 return
             self.update_manifest = manifest
             self.update_version = latest
-            self._uw_set_status("发现新版本 v%s%s" % (
+            self._uw_set_status("发现新版本 v%s%s：点下方「立即更新」开始下载安装。" % (
                 latest, "（重要更新）" if manifest.get("mandatory") else ""), "#FBBF24")
             self._uw_buttons(now=True, skip=not manual, later=True)
             self._set_update_entry_alert(True)

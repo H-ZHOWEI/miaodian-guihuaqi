@@ -1,9 +1,9 @@
 {
-  "version": "1.20.2",
+  "version": "1.21.0",
   "download_url": "https://raw.githubusercontent.com/H-ZHOWEI/miaodian-guihuaqi/main/dist/%E7%A7%92%E7%82%B9%E8%A7%84%E5%88%92%E5%99%A8.exe",
-  "notes": "更新入口更明确：顶部版本号单独展示，「检查更新」改为一眼可认的独立按钮；发现新版本时按钮文字变成「检查更新（有新版本）」并高亮。",
-  "sha256": "5625945a226cb5caa2ae6636bc652d3aa0ae2c935fb9ee8c7ff4f8b4d5472260",
-  "size": 11027522,
-  "pub_date": "2026-12-01",
+  "notes": "每天自动领登录奖励：本月未满 7 天的号每天自动 +100 点并把「本月已领登录」+1（周日不领、满 7 天停、一天只结算一次、关软件多天会补算、跨月清零）；账号区可开关，每笔都记入加减明细；方案推进不再重复加登录收益。",
+  "sha256": "b113d2a998664bfd4e94e7d21798432e0ae453e9300d6c93d7d9e906c12e7046",
+  "size": 11029908,
+  "pub_date": "2026-12-02",
   "mandatory": false
 }

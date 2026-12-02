@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-秒点规划器 v1.20.2
+秒点规划器 v1.21.0
 根据每个账号当前秒点余额，模拟并生成「点赞 / 登录领奖 / 复制转账 / 打包」的执行方案。
 用 Python 3.12 + tkinter，可打包为单文件 exe。
 """
@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.20.2"
+VERSION = "1.21.0"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1307,6 +1307,8 @@ class App(tk.Tk):
         self.today_done_var = tk.BooleanVar(value=False)  # 今天是否已全部操作过
         self.pack_today_var = tk.BooleanVar(value=False)  # 起始日是否打包
         self.save_status_var = tk.StringVar(value="")
+        self.login_settle_date = None  # 上次自动领登录奖励的日期（同一天只结算一次）
+        self.login_settle_month = None  # 上次结算所属月份（YYYY-MM，跨月清零已领天数）
         self._save_job = None          # 防抖定时器
         self._binding_saves = False    # 灌数据期间暂不触发 trace 保存
         self.ctx = month_context(today_done=False)
@@ -1322,6 +1324,7 @@ class App(tk.Tk):
         if ap and not ap.get("text"):
             self._ensure_plan_text(ap)
         self._advance_balances()   # 启动时按方案把当前秒点推进到今天
+        self._auto_login_settle(silent=True)   # 每天自动领登录奖励（未满上限的号 +100、已领 +1）
         self.after(30000, self._tick_today)
         self.bind("<FocusIn>", lambda e: self._tick_today(check_only=True))
         # 关闭窗口时自动保存，用户无需手动点
@@ -1541,6 +1544,18 @@ class App(tk.Tk):
         ttk.Button(btn_bar, text="＋ 添加小号", command=self.add_small).pack(side="left")
         ttk.Button(btn_bar, text="重置为 1大3小",
                    command=self._load_defaults).pack(side="left", padx=8)
+        # 每日自动领登录奖励：勾选后每天首次打开，未满上限的号自动 +登录奖励、已领天数 +1
+        auto_bar = tk.Frame(holder, bg=C_SURFACE)
+        auto_bar.pack(fill="x", pady=(6, 0))
+        self.auto_login_var = tk.BooleanVar(value=True)
+        tk.Checkbutton(auto_bar, text="每天自动领登录奖励（未满上限的号自动 +登录奖励、已领天数 +1）",
+                       variable=self.auto_login_var, command=self._on_toggle_auto_login,
+                       bg=C_SURFACE, fg=C_MUTED, activebackground=C_SURFACE,
+                       selectcolor="#FFFFFF", font=(FONT, 9), anchor="w",
+                       justify="left").pack(side="left")
+        self.login_auto_var = tk.StringVar(value="")
+        tk.Label(auto_bar, textvariable=self.login_auto_var, bg=C_SURFACE, fg=C_SUCCESS,
+                 font=(FONT, 9)).pack(side="left", padx=10)
 
         # ===== 规则参数 =====
         par_box = self._card(content, "规则参数", "按实际使用情况调整，改动自动保存")
@@ -1766,6 +1781,7 @@ class App(tk.Tk):
             self._refresh_date_bar()   # 跨天同步刷新日期栏，避免一直显示昨天
             self._refresh_today_panel()
             self._advance_balances()   # 跨天自动推进当前秒点
+            self._auto_login_settle()  # 跨天自动领登录奖励（+登录奖励、已领天数 +1）
         if not check_only:
             self.after(30000, self._tick_today)
 
@@ -1952,6 +1968,156 @@ class App(tk.Tk):
         v = curve.get(str(d), {}).get(note)
         return fallback if v is None else v
 
+    # ---- 每天自动领登录奖励（登录 100/天、月上限 7 天、周日不领）----
+    def _login_rule(self):
+        """取当前的登录奖励与月上限（参数非法时回退默认值）。"""
+        try:
+            cap = int(float(self.param_vars["login_days_cap"].get() or DEFAULTS["login_days_cap"]))
+        except Exception:
+            cap = int(DEFAULTS["login_days_cap"])
+        try:
+            bonus = float(self.param_vars["login_bonus"].get() or DEFAULTS["login_bonus"])
+        except Exception:
+            bonus = float(DEFAULTS["login_bonus"])
+        return max(0, cap), bonus
+
+    def _on_toggle_auto_login(self):
+        """勾选/取消「每天自动领登录奖励」。重新打开时从今天开始计，不补历史。"""
+        if bool(self.auto_login_var.get()):
+            yesterday = datetime.date.today() - datetime.timedelta(days=1)
+            self.login_settle_date = yesterday.isoformat()
+            self._auto_login_settle()
+        else:
+            self.login_settle_date = datetime.date.today().isoformat()
+            self._refresh_login_hint()
+            self._auto_save()
+
+    def _refresh_login_hint(self, msg=None):
+        if not hasattr(self, "login_auto_var"):
+            return
+        if msg:
+            self.login_auto_var.set(msg)
+            return
+        if not bool(self.auto_login_var.get()):
+            self.login_auto_var.set("已关闭：需要时手动改「本月已领登录」与当前秒点")
+            return
+        cap, bonus = self._login_rule()
+        today = datetime.date.today().isoformat()
+        if self.login_settle_date == today:
+            self.login_auto_var.set("今天已自动领取（+%g 点 / +1 天，周日不领，满 %d 天停）"
+                                    % (bonus, cap))
+        else:
+            self.login_auto_var.set("每天自动 +%g 点 / +1 天，周日不领，满 %d 天停"
+                                    % (bonus, cap))
+
+    def _auto_login_settle(self, silent=False):
+        """每天自动领登录奖励：未满上限的号 +登录奖励、本月已领天数 +1。
+
+        规则：登录 100/天、月上限 7 天、周日不领（平台休息日）。
+        - 同一天只结算一次（水位记在 login_settle_date）；
+        - 关软件多天后重新打开按天补算，但跨月的不补（上月额度不挪到本月）；
+        - 跨月自动把「本月已领登录」清零重新计。
+        """
+        today = datetime.date.today()
+        month_key = "%04d-%02d" % (today.year, today.month)
+        cap, bonus = self._login_rule()
+
+        # 跨月：本月已领天数从上个月的口径清零（无论是否开启自动领取）
+        if self.login_settle_month and self.login_settle_month != month_key:
+            self._binding_saves = True
+            try:
+                for r in self.rows:
+                    r.login_var.set("0")
+            finally:
+                self._binding_saves = False
+        self.login_settle_month = month_key
+
+        if not bool(self.auto_login_var.get()):
+            self.login_settle_date = today.isoformat()
+            self._auto_save()
+            self._refresh_login_hint()
+            return False
+
+        last = None
+        if self.login_settle_date:
+            try:
+                last = datetime.date.fromisoformat(self.login_settle_date)
+            except Exception:
+                last = None
+        if last is None:
+            days = [today]          # 首次使用/首次升级：只结算今天，不补历史
+        elif last >= today:
+            self._refresh_login_hint()
+            return False            # 今天已经结算过
+        else:
+            days = []
+            d = last + datetime.timedelta(days=1)
+            while d <= today:
+                days.append(d)
+                d += datetime.timedelta(days=1)
+
+        entries = []
+        total = 0.0
+        affected = []
+        for d in days:
+            if (d.year, d.month) != (today.year, today.month):
+                continue            # 跨月不补：上月额度不挪到本月
+            if d.weekday() == 6:
+                continue            # 周日：平台休息日，不领登录奖
+            for r in self.rows:
+                note = r.note_var.get().strip()
+                if not note:
+                    continue
+                try:
+                    lc = int(r.login_var.get() or 0)
+                except ValueError:
+                    lc = 0
+                if lc >= cap:
+                    continue        # 本月已领满，停止加
+                try:
+                    cur = float(r.bal_var.get() or 0)
+                except ValueError:
+                    cur = 0.0
+                newv = round(cur + bonus, 2)
+                self._binding_saves = True
+                try:
+                    r.bal_var.set("%g" % newv)
+                    r.login_var.set(str(lc + 1))
+                finally:
+                    self._binding_saves = False
+                entries.append({
+                    "ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "day": d.day, "note": note, "delta": round(bonus, 2),
+                    "before": round(cur, 2), "after": newv, "login_delta": 1,
+                    "reason": "每日登录+%g（本月第%d/%d天）" % (bonus, lc + 1, cap),
+                    "direction": "自动登录", "source": "auto",
+                })
+                total += bonus
+                if note not in affected:
+                    affected.append(note)
+
+        self.login_settle_date = today.isoformat()
+        if entries:
+            self._append_change_log(entries)
+        self._auto_save()
+        self._refresh_login_hint()
+        try:
+            self._refresh_overview()
+        except Exception:
+            pass
+        if not silent:
+            try:
+                if entries:
+                    self.balance_sync_var.set(
+                        "✓ 已自动领登录奖励：%s 共 +%g 点（每天 %g 点，周日不领，满 %d 天停）。"
+                        % ("、".join(affected), total, bonus, cap))
+                else:
+                    self.balance_sync_var.set(
+                        "今天没有可自动领取的登录奖励（周日休息 / 本月已领满 %d 天）。" % cap)
+            except Exception:
+                pass
+        return bool(entries)
+
     def _advance_balances(self):
         """把各号「当前秒点 / 已领登录天数」按方案推进到今天。
 
@@ -2001,6 +2167,7 @@ class App(tk.Tk):
         start_bal = plan.get("start_bal", {})
         start_login = plan.get("start_login", {})
         cap = int(plan.get("login_cap", 7))
+        login_bonus = float(plan.get("login_bonus", DEFAULTS["login_bonus"]))
 
         def _eod(d, flag):
             # 标记日 d 是否按「当日收盘」取曲线值
@@ -2037,6 +2204,11 @@ class App(tk.Tk):
                     cur = 0.0
                 # 登录天数按同样增量推进/回退
                 ldelta = lval(target, tgt_eod, note) - lval(last, prev_eod, note)
+                # 登录收益统一由「每天自动领登录奖励」发放：这里把登录部分从增量里剔除，
+                # 避免同一天既按方案推进又自动领取，导致余额多算 100。
+                if ldelta:
+                    delta -= ldelta * login_bonus
+                    ldelta = 0
                 try:
                     lcur = int(r.login_var.get() or 0)
                 except ValueError:
@@ -2888,6 +3060,9 @@ class App(tk.Tk):
         self._refresh_account_combo()
         self.today_done_var.set(False)
         self.pack_today_var.set(False)
+        # 重置账号：新号从 0 天起算，今天不重复补登录奖励（明天开始自动领）
+        self.login_settle_date = datetime.date.today().isoformat()
+        self._refresh_login_hint()
         self._refresh_date_bar()
 
     # ---- 数据收集 ----
@@ -2933,6 +3108,7 @@ class App(tk.Tk):
             "start_login": {a["note"]: int(a.get("login_claimed", 0)) for a in accounts},
             "expire_today": {a["note"]: bool(a.get("expire_today", False)) for a in accounts},
             "login_cap": int(p["login_days_cap"]),
+            "login_bonus": float(p["login_bonus"]),
             "packed_on_start": bool(self.pack_today_var.get()),
             "works": works,                     # 方案采用时的作品快照（名称/累计次数）
             "work_copy_curve": {str(d): dict(v) for d, v in work_copy_curve.items()},
@@ -3212,7 +3388,7 @@ class App(tk.Tk):
 
         # ---- 四、实际加减记录（推进/回退时真实改了多少） ----
         lines.append("")
-        lines.append("【四】软件实际加减记录（每日推进 / 快捷操作 / 撤回时真实改到余额上的数）")
+        lines.append("【四】软件实际加减记录（每日推进 / 自动登录 / 快捷操作 / 撤回时真实改到余额上的数）")
         lines.append("  说明：撤回不删除原记录，而是另记一笔「撤回」反向流水；两笔净额为 0，便于逐笔核对。")
         lines.append("-" * W)
         log = getattr(self, "change_log", None)
@@ -3615,6 +3791,9 @@ class App(tk.Tk):
         data["change_log"] = getattr(self, "change_log", [])
         data["works"] = self._collect_works()
         data["manual_batches"] = getattr(self, "manual_batches", [])
+        data["login_settle_date"] = getattr(self, "login_settle_date", None)
+        data["login_settle_month"] = getattr(self, "login_settle_month", None)
+        data["auto_login"] = bool(self.auto_login_var.get())
         try:
             with open(self.config_path(), "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
@@ -3686,6 +3865,11 @@ class App(tk.Tk):
         log = data.get("change_log", [])
         self.change_log = log if isinstance(log, list) else []
         self._ensure_log_seq()   # 旧记录也编号，撤回时可精确定位
+        # 恢复「每天自动领登录奖励」开关与结算水位
+        self.auto_login_var.set(bool(data.get("auto_login", True)))
+        self.login_settle_date = data.get("login_settle_date")
+        self.login_settle_month = data.get("login_settle_month")
+        self._refresh_login_hint()
         self._refresh_date_bar()
 
     def _auto_load(self):

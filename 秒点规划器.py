@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-秒点规划器 v1.21.1
+秒点规划器 v1.22.0
 根据每个账号当前秒点余额，模拟并生成「点赞 / 登录领奖 / 复制转账 / 打包」的执行方案。
 用 Python 3.12 + tkinter，可打包为单文件 exe。
 """
@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.21.1"
+VERSION = "1.22.0"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1516,9 +1516,16 @@ class App(tk.Tk):
         self.undo_btn.pack(side="left", padx=8)
         qhint = tk.Frame(qbox, bg=C_SURFACE)
         qhint.pack(fill="x", padx=16, pady=(0, 8))
+        # 上次复制记一笔：哪个号复制了大号哪个作品（跨天保留、撤回后自动回退）
+        self.last_copy_var = tk.StringVar(value="")
+        ttk.Label(qhint, textvariable=self.last_copy_var, style="Info.TLabel",
+                  wraplength=920, justify="left").pack(anchor="w")
+        self.per_copy_var = tk.StringVar(value="")
+        ttk.Label(qhint, textvariable=self.per_copy_var, style="Muted.TLabel",
+                  wraplength=920, justify="left").pack(anchor="w", pady=(2, 0))
         self.quick_hint_var = tk.StringVar(value="")
         ttk.Label(qhint, textvariable=self.quick_hint_var,
-                  style="Muted.TLabel", wraplength=920, justify="left").pack(anchor="w")
+                  style="Muted.TLabel", wraplength=920, justify="left").pack(anchor="w", pady=(6, 0))
 
         # ===== 大号作品：名称 + 累计复制次数（满40需下线换新）=====
         wbox = self._card(content, "大号作品", "满40次须下线换新；系统按方案自动累计")
@@ -2492,6 +2499,7 @@ class App(tk.Tk):
     def _refresh_quick_hint(self, msg=None):
         if not hasattr(self, "quick_hint_var"):
             return
+        self._refresh_last_copy()
         note = self.quick_note_var.get()
         r = self._find_row_by_note(note) if note else None
         is_big = bool(r and r.role == "big")
@@ -2618,6 +2626,75 @@ class App(tk.Tk):
             if wn:
                 out.add(wn)
         return out
+
+    def _copy_records(self):
+        """取所有仍然有效的「复制」记录，按时间倒序（最新在前）。
+        来源是永久保存的操作记录 change_log，跨天/跨月都保留；撤回过的自动排除。"""
+        undone = self._undone_op_ids()
+        out = []
+        for e in reversed(getattr(self, "change_log", []) or []):
+            try:
+                if e.get("source") != "manual":
+                    continue
+                if str(e.get("op_id") or "") in undone or ("seq%s" % e.get("seq")) in undone:
+                    continue
+                if self._op_kind(e) != "copy" or not e.get("work_name"):
+                    continue
+                out.append(e)
+            except Exception:
+                continue
+        return out
+
+    @staticmethod
+    def _short_ts(ts):
+        """2026-12-03 09:12:33 → 今天 09:12 / 昨天 21:05 / 3天前 08:30 / 12-01 08:30。"""
+        try:
+            dt = datetime.datetime.strptime(str(ts)[:19], "%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return str(ts)[:16]
+        days = (datetime.date.today() - dt.date()).days
+        if days <= 0:
+            return "今天 " + dt.strftime("%H:%M")
+        if days == 1:
+            return "昨天 " + dt.strftime("%H:%M")
+        if days < 7:
+            return "%d天前 %s" % (days, dt.strftime("%H:%M"))
+        return dt.strftime("%m-%d %H:%M")
+
+    def _work_copies_now(self, name):
+        """该作品当前的累计复制次数；找不到返回 None。"""
+        for w in getattr(self, "work_rows", []) or []:
+            if (w.name_var.get().strip() or "作品") == name:
+                try:
+                    return int(w.copies_var.get() or 0)
+                except ValueError:
+                    return None
+        return None
+
+    def _refresh_last_copy(self):
+        """刷新「上次复制 / 各号上次复制」两行，帮助换号换作品、避免重复。"""
+        if not hasattr(self, "last_copy_var"):
+            return
+        recs = self._copy_records()
+        if not recs:
+            self.last_copy_var.set("上次复制：还没有记录（点过「已复制大号作品」后会显示是哪个号复制的哪个作品）")
+            self.per_copy_var.set("")
+            return
+        last = recs[0]
+        wn = last.get("work_name", "")
+        cp = self._work_copies_now(wn)
+        extra = "，累计 %d 次" % cp if cp is not None else ""
+        self.last_copy_var.set("上次复制：%s → 「%s」（%s%s）" % (
+            last.get("note", ""), wn, self._short_ts(last.get("ts", "")), extra))
+        # 每个号各自最近一次复制的作品（按最近一条优先）
+        seen, parts = set(), []
+        for e in recs:
+            n = e.get("note", "")
+            if n in seen:
+                continue
+            seen.add(n)
+            parts.append("%s→%s（%s）" % (n, e.get("work_name", ""), self._short_ts(e.get("ts", ""))))
+        self.per_copy_var.set(("各号上次复制：" + "　".join(parts)) if parts else "")
 
     def _log_manual(self, note, delta, reason, big_gain=0.0, work_name="",
                     from_note="", op_id=None, created_work=""):
@@ -2982,7 +3059,25 @@ class App(tk.Tk):
                      % "、".join(sorted(copied_today)),
                      font=(FONT, 9), bg=C_SURFACE, fg="#B54708", wraplength=380,
                      justify="left").pack(padx=18, pady=(0, 6))
-        opts = ["%s（已复制 %d 次）" % (w["name"], w["copies"]) for w in avail]
+        # 上次复制（哪个号 → 哪个作品），方便换号换作品、避免重复
+        recs = self._copy_records()
+        if recs:
+            lc = recs[0]
+            tk.Label(win, text="上次复制：%s → 「%s」（%s）" % (
+                lc.get("note", ""), lc.get("work_name", ""), self._short_ts(lc.get("ts", ""))),
+                font=(FONT, 9), bg=C_SURFACE, fg=C_INK,
+                wraplength=380, justify="left").pack(padx=18, pady=(0, 6))
+        last_by_work = {}
+        for e in recs:
+            wn = e.get("work_name", "")
+            if wn and wn not in last_by_work:
+                last_by_work[wn] = e.get("note", "")
+        opts = []
+        for w in avail:
+            who = last_by_work.get(w["name"])
+            opt = "%s（已复制 %d 次%s）" % (w["name"], w["copies"],
+                                          "· 上次 %s 复制" % who if who else "")
+            opts.append(opt)
         name_to_opt = {w["name"]: o for w, o in zip(avail, opts)}
         cb = ttk.Combobox(win, values=opts, state="readonly", width=28)
         cb.set(opts[0])
@@ -3870,6 +3965,7 @@ class App(tk.Tk):
         log = data.get("change_log", [])
         self.change_log = log if isinstance(log, list) else []
         self._ensure_log_seq()   # 旧记录也编号，撤回时可精确定位
+        self._refresh_last_copy()   # 恢复后立即显示「上次复制」（此时操作记录已就绪）
         # 恢复「每天自动领登录奖励」开关与结算水位
         self.auto_login_var.set(bool(data.get("auto_login", True)))
         self.login_settle_date = data.get("login_settle_date")

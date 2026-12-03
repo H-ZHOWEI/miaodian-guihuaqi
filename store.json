@@ -1,0 +1,20 @@
+{
+  "name": "秒点规划器",
+  "description": "秒哒多账号秒点规划工具，按设定轮换账号与作品，内置版本更新。",
+  "version": "1.23.0",
+  "platforms": [
+    "pc"
+  ],
+  "category": "自动化",
+  "icon": "⚡",
+  "color": "#F59E0B",
+  "tags": [
+    "秒哒",
+    "多账号",
+    "自动化"
+  ],
+  "homepage": "https://github.com/H-ZHOWEI/miaodian-guihuaqi",
+  "fallback": {
+    "pc": "dist/秒点规划器.exe"
+  }
+}

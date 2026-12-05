@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.24.1"
+VERSION = "1.24.2"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -291,27 +291,52 @@ def install_update(new_exe):
 
 
 def restart_app(root=None):
-    """PyInstaller 单文件重启：剥离临时环境变量，拉起新实例后退出旧实例。"""
+    """PyInstaller 单文件重启：剥离临时环境变量，拉起新实例成功后才退出旧实例。
+
+    新 exe 刚被写入时可能被杀毒软件/Windows 短暂锁定，第一次 Popen 常
+    报「拒绝访问」——旧版在这里直接吞掉异常然后退出，表现为「点了立即
+    重启、软件关了却没再打开」。现在改为约 4 秒内多次重试；始终拉不起
+    来就不退出，弹中文提示让用户手动双击，绝不把软件关掉。
+    """
+    exe = os.path.abspath(sys.executable)
     env = dict(os.environ)
     for k in ("_MEIPASS2", "_PYI_APPLICATION_HOME_DIR", "_PYI_ARCHIVE_FILE"):
         env.pop(k, None)
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-    try:
-        subprocess.Popen([sys.executable], env=env)
-    except Exception:
-        pass
+    proc = None
+    last_err = ""
+    for _ in range(8):                     # 约 4 秒内重试，等杀软放行新 exe
+        try:
+            proc = subprocess.Popen([exe], env=env, cwd=os.path.dirname(exe))
+            break
+        except Exception as ex:
+            last_err = str(ex)[:120]
+            time.sleep(0.5)
+    if proc is None:
+        # 拉不起来：保留旧窗口，提示手动打开，绝不退出
+        try:
+            messagebox.showerror(
+                "重启失败",
+                "新版本已安装完成，但自动重启没有成功（%s）。\n\n"
+                "软件没有关闭——你现在可以继续使用，稍后手动双击桌面/文件夹里的\n"
+                "「秒点规划器.exe」即可用上新版（同目录还有一份「秒点规划器_新版.exe」）。"
+                % (last_err or "未知原因"))
+        except Exception:
+            pass
+        return False
+    # 新实例已成功拉起，旧实例安全退出（延时 2 秒兜底，不阻塞当前回调）
     try:
         if root is not None:
             root.quit()
     except Exception:
         pass
-    threading.Timer(3, lambda: os._exit(0)).start()
+    threading.Timer(2, lambda: os._exit(0)).start()
     try:
         if root is not None:
             root.destroy()
     except Exception:
         pass
-    os._exit(0)
+    return True
 
 
 def cleanup_mei():
@@ -4738,6 +4763,9 @@ class App(tk.Tk):
         win.geometry("400x170")
         win.transient(self)
         _center_window(win, parent=self, width=400, height=170)
+        win.grab_set()          # 模态：不点这个窗口，主界面先不响应，避免被错过
+        win.lift()
+        win.focus_force()
         tk.Label(win, text="新版本已安装完成！", bg=C_SURFACE, fg=C_INK,
                  font=(FONT, 13, "bold")).pack(pady=(22, 6))
         tk.Label(win, text="是否立即重启以使用新版本？", bg=C_SURFACE, fg=C_MUTED,

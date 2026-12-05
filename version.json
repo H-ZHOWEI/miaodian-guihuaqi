@@ -1,9 +1,9 @@
 {
-  "version": "1.24.1",
+  "version": "1.24.2",
   "download_url": "https://raw.githubusercontent.com/H-ZHOWEI/miaodian-guihuaqi/main/dist/%E7%A7%92%E7%82%B9%E8%A7%84%E5%88%92%E5%99%A8.exe",
-  "notes": "「今日执行」直接显示每个账号的秒点余额（负余额红字，休息日也显示余额表）；修复文字截断：快捷操作按钮改两行网格、长文案改自适应换行，窗口再窄文字也显示完全。",
-  "sha256": "658d39aca29dbb546e1868224e0dc4c93ecb2a1df25990f9099bb396f6a161e8",
-  "size": 11044188,
+  "notes": "修复「更新完成后没有自动重启」：拉起新程序改为约 4 秒重试 8 次（新 exe 刚写入易被杀软短暂锁定），始终失败则不退出并弹中文提示手动双击；重启确认弹窗改模态置前。",
+  "sha256": "eea58a84e2342d7f3eef031c0f454363f12a77c6c4bcfe0e946c7ede69eab539",
+  "size": 11044855,
   "pub_date": "2026-12-05",
   "mandatory": false
 }

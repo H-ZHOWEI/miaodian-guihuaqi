@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.24.0"
+VERSION = "1.24.1"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1469,6 +1469,15 @@ class App(tk.Tk):
             except Exception:
                 pass
 
+    def _fit_wrap(self, label, reserve=6):
+        """让标签的自动换行宽度跟随其实际宽度——窗口再窄文字也完整显示，不被截断。"""
+        def _on_cfg(event, lb=label, res=reserve):
+            w = lb.winfo_width()
+            if w > 40:
+                lb.configure(wraplength=max(80, int(w - res)))
+        label.bind("<Configure>", _on_cfg)
+        return label
+
     def _metric_card(self, parent, col, title, var, color):
         card = tk.Frame(parent, bg=C_SURFACE, highlightthickness=1,
                         highlightbackground=C_BORDER)
@@ -1633,14 +1642,15 @@ class App(tk.Tk):
         self.today_date_var = tk.StringVar()
         inner = tk.Frame(self.today_frame, bg=C_SURFACE)
         inner.pack(fill="x", padx=16, pady=(0, 12))
-        ttk.Label(inner, textvariable=self.today_date_var,
-                  style="Section.TLabel").pack(anchor="w")
+        self._fit_wrap(ttk.Label(inner, textvariable=self.today_date_var,
+                                 style="Section.TLabel")).pack(fill="x")
         self.today_lines = tk.Frame(inner, bg=C_SURFACE)
         self.today_lines.pack(fill="x", pady=(6, 0))
         self.today_lines.columnconfigure(1, weight=1)
         self.balance_sync_var = tk.StringVar()
-        ttk.Label(inner, textvariable=self.balance_sync_var, style="Ok.TLabel",
-                  wraplength=520, justify="left").pack(anchor="w", pady=(6, 0))
+        self._fit_wrap(ttk.Label(inner, textvariable=self.balance_sync_var,
+                                 style="Ok.TLabel", justify="left")).pack(fill="x",
+                                                                         pady=(6, 0))
 
         # 快捷操作（右侧）：选账号 → 一键记一笔实际发生的操作（带7天过期）
         qbox = self._card(duo, "快捷操作", "实际做了什么就点一下")
@@ -1654,21 +1664,24 @@ class App(tk.Tk):
         self.quick_combo.bind("<<ComboboxSelected>>", lambda e: self._refresh_work_combo())
         qbtns = tk.Frame(qbox, bg=C_SURFACE)
         qbtns.pack(fill="x", padx=16, pady=(0, 6))
+        # 两行网格排列：避免五个按钮挤成一行把宽度撑爆，
+        # 网格空间不足时会把左边「今日执行」卡片压窄、文字被截断
+        qbtns.columnconfigure((0, 1, 2), weight=1, uniform="qb")
         self.publish_btn = ttk.Button(qbtns, text="发布应用（-20）",
                                       command=self.on_publish_app)
-        self.publish_btn.pack(side="left")
+        self.publish_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
         self.pack_btn = ttk.Button(qbtns, text="已打包（-打包消耗）",
                                    command=self.on_quick_pack)
-        self.pack_btn.pack(side="left", padx=6)
+        self.pack_btn.grid(row=0, column=1, sticky="ew", padx=(0, 4), pady=(0, 4))
         self.like_btn = ttk.Button(qbtns, text="已点赞20次",
                                    command=self.on_quick_like)
-        self.like_btn.pack(side="left", padx=6)
+        self.like_btn.grid(row=0, column=2, sticky="ew", pady=(0, 4))
         self.copy_btn = ttk.Button(qbtns, text="已复制作品",
                                    command=self.on_quick_copy)
-        self.copy_btn.pack(side="left")
-        self.undo_btn = ttk.Button(qbtns, text="↩ 撤回",
+        self.copy_btn.grid(row=1, column=0, sticky="ew", padx=(0, 4))
+        self.undo_btn = ttk.Button(qbtns, text="↩ 撤回今天的记录",
                                    command=self.on_undo_quick)
-        self.undo_btn.pack(side="left", padx=6)
+        self.undo_btn.grid(row=1, column=1, columnspan=2, sticky="ew")
         qhint = tk.Frame(qbox, bg=C_SURFACE)
         qhint.pack(fill="x", padx=16, pady=(0, 10))
         # 上次复制记一笔：哪个号复制了大号哪个作品（跨天保留、撤回后自动回退）
@@ -1698,10 +1711,10 @@ class App(tk.Tk):
         self.plan_tip = tk.Frame(tc, bg="#EEF4FF", highlightthickness=1,
                                  highlightbackground="#D5E3FF")
         self.plan_tip.pack(fill="x")
-        tk.Label(self.plan_tip,
+        self._fit_wrap(tk.Label(self.plan_tip,
                  text="最省事：点「一键生成并采用」。想看细项不用重新生成——点「查看当前方案」回看全文，点「查看加减明细」逐笔核对。",
-                 bg="#EEF4FF", fg="#475467", font=(FONT, 9), wraplength=920,
-                 justify="left").pack(anchor="w", padx=12, pady=6)
+                 bg="#EEF4FF", fg="#475467", font=(FONT, 9),
+                 justify="left")).pack(fill="x", padx=12, pady=6)
 
         # ---------- 设置 tab ----------
         sc = self._scrollable(tab_setup)
@@ -1945,9 +1958,9 @@ class App(tk.Tk):
         now = datetime.date.today()
         if not plan:
             self.today_date_var.set("尚未采用方案")
-            ttk.Label(self.today_lines,
+            self._fit_wrap(ttk.Label(self.today_lines,
                       text="生成方案后点「确认采用此方案」，这里会每天自动显示各号该做什么。",
-                      style="Muted.TLabel").pack(anchor="w")
+                      style="Muted.TLabel")).pack(fill="x")
             return
         try:
             pstart = datetime.date(int(plan["year"]), int(plan["month"]), int(plan["start_day"]))
@@ -1955,20 +1968,20 @@ class App(tk.Tk):
             actions = plan.get("actions", {})
         except Exception:
             self.today_date_var.set("采用的方案数据异常")
-            ttk.Label(self.today_lines, text="请重新生成方案并点「确认采用此方案」。",
-                      style="Warn.TLabel", wraplength=520).pack(anchor="w")
+            self._fit_wrap(ttk.Label(self.today_lines, text="请重新生成方案并点「确认采用此方案」。",
+                      style="Warn.TLabel")).pack(fill="x")
             return
         self.today_date_var.set("今天是 %d年%d月%d日 %s ｜ 按已采用方案执行" %
                                 (now.year, now.month, now.day, WEEK_CN[now.weekday()]))
         if now < pstart:
-            ttk.Label(self.today_lines,
+            self._fit_wrap(ttk.Label(self.today_lines,
                       text="今天不用操作，采用的方案从 %d月%d日 开始。" % (pstart.month, pstart.day),
-                      style="Muted.TLabel", wraplength=520).pack(anchor="w")
+                      style="Muted.TLabel")).pack(fill="x")
             return
         if now > pend:
-            ttk.Label(self.today_lines,
+            self._fit_wrap(ttk.Label(self.today_lines,
                       text="方案已到 %d月%d日 结束，请重新生成并采用新方案。" % (pend.month, pend.day),
-                      style="Warn.TLabel", wraplength=520).pack(anchor="w")
+                      style="Warn.TLabel")).pack(fill="x")
             return
         # 到期预警（真实台账）：平台优先消耗快到期的秒点，到期没用掉会自然流失
         def _expiry_warnings(day_obj):
@@ -1993,18 +2006,36 @@ class App(tk.Tk):
 
         day_actions = actions.get(str(now.day), {})
         warns = _expiry_warnings(now)
-        if not day_actions and not warns:
-            ttk.Label(self.today_lines, text="今日无安排（休息日）。", style="Muted.TLabel").pack(anchor="w")
-            return
+        rest_day = str(now.day) not in actions
         row = 0
-        # 到期预警单独占行（红色）
+        if rest_day and not warns:
+            ttk.Label(self.today_lines, text="今日无安排（休息日）。各号当前余额如下：",
+                      style="Muted.TLabel").grid(row=row, column=0, columnspan=4,
+                                                 sticky="w", pady=(0, 4))
+            row += 1
+        # 表头：账号 | 今日动作 | 净变动 | 当前余额（今日页直接看每个号的秒点余额）
+        for text, col, anch in (("账号", 0, "w"), ("今日动作", 1, "w"),
+                                ("净变动", 2, "e"), ("当前余额", 3, "e")):
+            tk.Label(self.today_lines, text=text, bg=C_SURFACE, fg=C_MUTED,
+                     font=(FONT, 9), anchor=anch).grid(row=row, column=col,
+                                                       sticky="ew", pady=(0, 2))
+        self.today_lines.columnconfigure(1, weight=1)
+        self.today_lines.columnconfigure(3, weight=1)
+        row += 1
         for w in warns:
             tk.Label(self.today_lines, text=w, bg=C_SURFACE, fg=C_DANGER,
-                     font=(FONT, 9), anchor="w", wraplength=460,
-                     justify="left").grid(row=row, column=0, columnspan=3,
-                                          sticky="w", pady=2)
+                     font=(FONT, 9), anchor="w", justify="left").grid(
+                row=row, column=0, columnspan=4, sticky="ew", pady=2)
             row += 1
-        for note, acts in day_actions.items():
+        # 按面板账号顺序逐行显示：每个号都有「今日动作 + 净变动 + 当前秒点余额」
+        for r in getattr(self, "rows", []):
+            note = r.note_var.get().strip() or r.role_var.get()
+            if note not in day_actions:
+                acts_txt, acts_fg = (("休息日静默" if rest_day else "—（不在方案内）"), C_MUTED)
+            else:
+                acts = day_actions.get(note)
+                acts_txt = "、".join(acts) if acts else "静默（不操作）"
+                acts_fg = C_INK
             # 今日净变动按真实台账流水（含自动扣除/登录奖励/手动操作）
             d = round(self._today_real_delta(note), 2)
             delta_txt, dcolor = ("%+g" % d), C_MUTED
@@ -2012,18 +2043,26 @@ class App(tk.Tk):
                 dcolor = C_SUCCESS
             elif d < -0.004:
                 dcolor = C_DANGER
+            # 当前秒点余额（实时读界面值；负余额红色示警）
+            try:
+                bal = float(r.bal_var.get() or 0)
+            except ValueError:
+                bal = 0.0
+            bal_txt = "%g 点" % round(bal, 2)
+            bal_color = C_DANGER if bal < -0.004 else C_INK
             tk.Label(self.today_lines, text=note, bg=C_SURFACE, fg=C_INK,
                      font=(FONT, 10, "bold"), anchor="w",
                      width=10).grid(row=row, column=0, sticky="w", pady=2)
-            tk.Label(self.today_lines,
-                     text="、".join(acts) if acts else "静默（不操作）",
-                     bg=C_SURFACE, fg=C_INK, font=(FONT, 10), anchor="w",
-                     wraplength=340, justify="left").grid(
-                row=row, column=1, sticky="w", padx=(8, 0), pady=2)
-            if delta_txt:
-                tk.Label(self.today_lines, text=delta_txt, bg=C_SURFACE,
-                         fg=dcolor, font=(FONT, 10, "bold"), anchor="e",
-                         width=10).grid(row=row, column=2, sticky="e", pady=2)
+            tk.Label(self.today_lines, text=acts_txt,
+                     bg=C_SURFACE, fg=acts_fg, font=(FONT, 10), anchor="w",
+                     justify="left").grid(row=row, column=1, sticky="ew",
+                                          padx=(8, 0), pady=2)
+            tk.Label(self.today_lines, text=delta_txt, bg=C_SURFACE,
+                     fg=dcolor, font=(FONT, 10, "bold"), anchor="e").grid(
+                row=row, column=2, sticky="ew", pady=2)
+            tk.Label(self.today_lines, text=bal_txt, bg=C_SURFACE,
+                     fg=bal_color, font=(FONT, 10, "bold"), anchor="e").grid(
+                row=row, column=3, sticky="e", padx=(8, 0), pady=2)
             row += 1
 
     # ---- 查看当前方案：确保快照里有完整全文（兼容旧方案）----

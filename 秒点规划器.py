@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.23.0"
+VERSION = "1.24.0"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1257,6 +1257,7 @@ class AccountRow:
         self.role_var = tk.StringVar(value="大号" if role == "big" else "小号%d" % idx)
         self.note_var = tk.StringVar(value=note)
         self.bal_var = tk.StringVar(value=str(balance))
+        self.bal_last = float(balance or 0)   # 台账比对的余额基准（手动改余额时算差额用）
         self.login_var = tk.StringVar(value=str(login_claimed))
         self.expire_today_var = tk.BooleanVar(value=bool(expire_today))
 
@@ -1266,12 +1267,13 @@ class AccountRow:
                  font=(FONT, 10, "bold"), pady=2).grid(row=0, column=0, padx=(10, 8), pady=2)
         tk.Label(self.frame, text="备注", bg=C_SURFACE, fg=C_MUTED,
                  font=(FONT, 9)).grid(row=0, column=1, padx=(0, 4))
+        self.bal_entry = None
         ttk.Entry(self.frame, textvariable=self.note_var, width=13).grid(
             row=0, column=2, padx=(0, 14), sticky="w")
         tk.Label(self.frame, text="当前秒点", bg=C_SURFACE, fg=C_MUTED,
                  font=(FONT, 9)).grid(row=0, column=3, padx=(0, 4))
-        ttk.Entry(self.frame, textvariable=self.bal_var, width=8).grid(
-            row=0, column=4, padx=(0, 14), sticky="w")
+        self.bal_entry = ttk.Entry(self.frame, textvariable=self.bal_var, width=8)
+        self.bal_entry.grid(row=0, column=4, padx=(0, 14), sticky="w")
         # 大号和小号都需要「本月已领登录天数」（两者都涉及登录奖励）
         tk.Label(self.frame, text="本月已领登录(天)", bg=C_SURFACE, fg=C_MUTED,
                  font=(FONT, 9)).grid(row=0, column=5, padx=(0, 4))
@@ -1333,8 +1335,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("%s v%s" % (APP_NAME, VERSION))
-        self.geometry("1000x920")
-        self.minsize(940, 860)
+        self.geometry("1000x880")
+        self.minsize(940, 820)
         self.rows = []
         self.small_counter = 0
         self.work_rows = []        # 大号作品行 [{name_var, copies_var, frame}]
@@ -1343,6 +1345,8 @@ class App(tk.Tk):
         self.adopted_plan = None   # 已确认采用的方案（持久化，主页面每日展示）
         self.change_log = []       # 实际加减记录（每次推进/回退逐条记，供核对）
         self.manual_batches = []   # 快捷操作产生的大号收款批次 [{date, amount, name, note}]
+        self.ledger = {}           # 秒点批次台账 {账号备注: [{id,date,amount,expire,remaining,op_id,src}]}
+        self.ledger_settle_date = None  # 台账每日结算水位（到期流失 + 后端扣费，同一天只结算一次）
         self.quick_note_var = tk.StringVar(value="")  # 快捷操作当前选中的账号备注
         self.detail_group_var = tk.StringVar(value="day")   # 逐笔核对：按日期 / 按账号
         self.detail_scope_var = tk.StringVar(value="done")  # 逐笔核对：只看已发生 / 全部
@@ -1357,7 +1361,7 @@ class App(tk.Tk):
         self._build_style()
         self._build_ui()
         self._auto_load()   # 启动自动恢复上次配置（无则用默认）
-        _center_window(self, parent=None, width=1000, height=920)  # 首次打开居中屏幕
+        _center_window(self, parent=None, width=1000, height=880)  # 首次打开居中屏幕
         # 今日执行面板：每 30 秒与窗口重新获得焦点时按系统日期自动刷新
         self._today_key = datetime.date.today().isoformat()
         self._refresh_today_panel()
@@ -1427,41 +1431,22 @@ class App(tk.Tk):
                      font=(FONT, 10), indicatorcolor="#FFFFFF", bordercolor=C_BORDER)
         st.map("TCheckbutton", background=[("active", C_SURFACE)])
         st.configure("TRadiobutton", background=C_SURFACE, foreground=C_INK, font=(FONT, 10))
+        # Notebook 样式（今日 / 设置 两个标签页）
+        st.configure("TNotebook", background=C_BG, borderwidth=0, tabmargins=(8, 6, 8, 0))
+        st.configure("TNotebook.Tab", font=(FONT, 10, "bold"), padding=(18, 8),
+                     background="#E9EEF6", foreground=C_MUTED)
+        st.map("TNotebook.Tab",
+               background=[("selected", C_SURFACE)],
+               foreground=[("selected", C_INK)])
 
     def _header_button(self, parent, text, command):
         return tk.Button(parent, text=text, command=command, bg="#334155", fg="#E2E8F0",
                          activebackground="#475569", activeforeground="#FFFFFF",
                          relief="flat", bd=0, padx=10, pady=4, font=(FONT, 9), cursor="hand2")
 
-    def _build_ui(self):
-        # ===== 顶部导航：品牌 / 更新状态 =====
-        head = tk.Frame(self, bg=C_NAVY, height=58)
-        head.pack(fill="x")
-        head.pack_propagate(False)
-        left = tk.Frame(head, bg=C_NAVY)
-        left.pack(side="left", padx=(18, 0))
-        tk.Label(left, text="秒点规划器", bg=C_NAVY, fg="#FFFFFF",
-                 font=(FONT, 15, "bold")).pack(anchor="w")
-        tk.Label(left, text="点赞 · 复制 · 打包，一眼看清每天怎么操作", bg=C_NAVY,
-                 fg="#9FB3CC", font=(FONT, 9)).pack(anchor="w")
-        right = tk.Frame(head, bg=C_NAVY)
-        right.pack(side="right", padx=(0, 14))
-        # 版本号单独展示；「检查更新」是明确的可点入口，一眼就能看出来
-        tk.Label(right, text="当前版本 v%s" % APP_VERSION, bg=C_NAVY, fg="#9FB3CC",
-                 font=(FONT, 9)).pack(side="left", padx=(0, 10))
-        self.update_entry = self._header_button(
-            right, "检查更新", self._open_update_window)
-        self.update_entry.pack(side="left", padx=(0, 6))
-        self.update_win = None
-        # 更新窗口内容先记在缓存里：启动检查可能在窗口创建前就拿到结果，
-        # 等窗口一建好立即回填，避免自动弹出时显示「尚未检查」。
-        self.update_view = {"status": "尚未检查", "color": C_MUTED, "latest": "尚未检查",
-                            "source": "—", "notes": "", "check": True,
-                            "now": False, "skip": False, "later": False}
-
-        # ===== 可滚动主区域：内容再多也不会被窗口截断 =====
-        wrap = tk.Frame(self, bg=C_BG)
-        self._main_wrap = wrap
+    def _scrollable(self, parent):
+        """在 parent 内建一个可滚动容器，返回内容 Frame。"""
+        wrap = tk.Frame(parent, bg=C_BG)
         wrap.pack(fill="both", expand=True)
         canvas = tk.Canvas(wrap, bg=C_BG, highlightthickness=0)
         vbar = ttk.Scrollbar(wrap, orient="vertical", command=canvas.yview)
@@ -1473,31 +1458,173 @@ class App(tk.Tk):
         canvas.bind("<Configure>", lambda e: (canvas.itemconfig(win_id, width=e.width),
                                              canvas.configure(scrollregion=canvas.bbox("all"))))
         content.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        self.bind("<MouseWheel>", lambda e: canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+        canvas.bind("<Enter>", lambda e: setattr(self, "_active_canvas", canvas))
+        return content
 
-        # ===== 本月安排 =====
-        info = self._card(content, "本月安排", "按系统日期自动计算")
-        info.pack(fill="x", pady=(8, 6))
-        info_row = tk.Frame(info, bg=C_SURFACE)
-        info_row.pack(fill="x", padx=16, pady=(0, 8))
+    def _on_mousewheel(self, e):
+        c = getattr(self, "_active_canvas", None)
+        if c is not None:
+            try:
+                c.yview_scroll(-1 if e.delta > 0 else 1, "units")
+            except Exception:
+                pass
+
+    def _metric_card(self, parent, col, title, var, color):
+        card = tk.Frame(parent, bg=C_SURFACE, highlightthickness=1,
+                        highlightbackground=C_BORDER)
+        card.grid(row=0, column=col, sticky="nsew",
+                  padx=(0 if col == 0 else 8, 0))
+        tk.Label(card, text=title, bg=C_SURFACE, fg=C_MUTED,
+                 font=(FONT, 9), anchor="w").pack(fill="x", padx=12, pady=(10, 0))
+        tk.Label(card, textvariable=var, bg=C_SURFACE, fg=color,
+                 font=(FONT, 13, "bold"), anchor="w",
+                 wraplength=190, justify="left").pack(fill="x", padx=12, pady=(2, 10))
+        return card
+
+    def _refresh_metrics(self):
+        """4 个指标卡（真实记账口径）：今日净变动 / 7天内到期 / 打包机会 / 风险。"""
+        if not hasattr(self, "metric_delta_var"):
+            return
+        today = datetime.date.today()
+        plan = getattr(self, "adopted_plan", None)
+
+        # 今日净变动：真实台账流水（手动操作 + 登录奖励 + 自动扣除 + 撤回）
+        delta = self._today_real_delta()
+        self.metric_delta_var.set("%+g 点" % round(delta, 2) if abs(delta) > 0.004 else "0 点")
+
+        # 7天内到期：真实批次（剩余>0、未流失），到期没用掉会流失
+        due = 0.0
+        for r in getattr(self, "rows", []):
+            note = r.note_var.get().strip()
+            if not note:
+                continue
+            for b in self._ledger_active(note):
+                try:
+                    ed = datetime.date.fromisoformat(b["expire"])
+                except Exception:
+                    continue
+                if 0 <= (ed - today).days <= 7:
+                    due += float(b.get("remaining", 0) or 0)
+        self.metric_expire_var.set(("%g 点" % round(due, 2)) if due > 0.005 else "无")
+
+        # 打包机会：有已采用方案时按方案曲线预测可达日；没有方案则按当前余额判断
+        big_note = next((r.note_var.get().strip() for r in getattr(self, "rows", [])
+                         if getattr(r, "role", "") == "big"), None)
+        try:
+            pack_cost = float(self.param_vars["pack_cost"].get() or 0)
+        except Exception:
+            pack_cost = 0.0
+        pack_day = None
+        bmap = (plan or {}).get("balance_curve") or {}
+        curday = None
+        try:
+            curday = self._current_plan_day(plan)
+        except Exception:
+            pass
+        if plan and big_note and pack_cost > 0 and bmap:
+            m = int(plan.get("month", today.month))
+            for d in sorted(bmap, key=lambda x: int(x)):
+                if curday is not None and int(d) < int(curday):
+                    continue
+                try:
+                    if float((bmap[d] or {})[big_note]) >= pack_cost:
+                        pack_day = int(d)
+                        break
+                except Exception:
+                    continue
+            if pack_day:
+                self.metric_pack_var.set("%d月%d日 可达(预测)" % (m, pack_day))
+            else:
+                self.metric_pack_var.set("规划期内未达线(预测)")
+        elif big_note and pack_cost > 0:
+            big_row = next((r for r in getattr(self, "rows", []) if r.role == "big"), None)
+            try:
+                bal = float(big_row.bal_var.get() or 0)
+            except Exception:
+                bal = 0.0
+            if bal >= pack_cost:
+                self.metric_pack_var.set("当前余额已够")
+            else:
+                self.metric_pack_var.set("还差 %g 点" % round(pack_cost - bal, 2))
+        else:
+            self.metric_pack_var.set("—")
+
+        # 风险：负余额
+        negs = self._negative_notes() if hasattr(self, "_negative_notes") else []
+        self.metric_risk_var.set(("⚠ %d 个号负余额" % len(negs)) if negs else "正常")
+
+    def _build_ui(self):
+        # ===== 顶部导航 =====
+        head = tk.Frame(self, bg=C_NAVY, height=58)
+        head.pack(fill="x")
+        head.pack_propagate(False)
+        left = tk.Frame(head, bg=C_NAVY)
+        left.pack(side="left", padx=(18, 0))
+        tk.Label(left, text="秒点规划器", bg=C_NAVY, fg="#FFFFFF",
+                 font=(FONT, 15, "bold")).pack(anchor="w")
+        tk.Label(left, text="点赞 · 复制 · 打包，一眼看清每天怎么操作", bg=C_NAVY,
+                 fg="#9FB3CC", font=(FONT, 9)).pack(anchor="w")
+        right = tk.Frame(head, bg=C_NAVY)
+        right.pack(side="right", padx=(0, 14))
+        tk.Label(right, text="当前版本 v%s" % APP_VERSION, bg=C_NAVY, fg="#9FB3CC",
+                 font=(FONT, 9)).pack(side="left", padx=(0, 10))
+        self.update_entry = self._header_button(right, "检查更新", self._open_update_window)
+        self.update_entry.pack(side="left", padx=(0, 6))
+        self.update_win = None
+        self.update_view = {"status": "尚未检查", "color": C_MUTED, "latest": "尚未检查",
+                            "source": "—", "notes": "", "check": True,
+                            "now": False, "skip": False, "later": False}
+
+        # ===== 固定操作条：主操作永远可见，不用滚动找按钮 =====
+        bar = tk.Frame(self, bg=C_SURFACE, highlightthickness=1,
+                       highlightbackground=C_BORDER)
+        bar.pack(fill="x")
+        bar_in = tk.Frame(bar, bg=C_SURFACE)
+        bar_in.pack(fill="x", padx=16, pady=10)
+        bar_left = tk.Frame(bar_in, bg=C_SURFACE)
+        bar_left.pack(side="left", fill="x", expand=True)
         self.date_var = tk.StringVar()
         self.rest_var = tk.StringVar()
-        ttk.Label(info_row, textvariable=self.date_var, style="Info.TLabel",
+        ttk.Label(bar_left, textvariable=self.date_var, style="Section.TLabel",
                   anchor="w").pack(fill="x")
-        ttk.Label(info_row, textvariable=self.rest_var, style="Warn.TLabel",
-                  anchor="w").pack(fill="x", pady=(4, 0))
+        ttk.Label(bar_left, textvariable=self.rest_var, style="Warn.TLabel",
+                  anchor="w").pack(fill="x", pady=(2, 0))
+        ttk.Button(bar_in, text="一键生成并采用", style="Primary.TButton",
+                   command=self.on_quick_adopt).pack(side="right")
+        ttk.Button(bar_in, text="查看加减明细",
+                   command=self.on_view_changes).pack(side="right", padx=8)
+        ttk.Button(bar_in, text="查看当前方案",
+                   command=self.on_view_current).pack(side="right", padx=(0, 8))
 
-        # ===== 一眼速览：关键数据主动呈现，不用点按钮 =====
-        ov = self._card(content, "一眼速览", "自动更新")
-        ov.pack(fill="x", pady=(0, 8))
-        ov_row = tk.Frame(ov, bg=C_SURFACE)
-        ov_row.pack(fill="x", padx=16, pady=(0, 10))
-        self.overview_var = tk.StringVar(value="")
-        ttk.Label(ov_row, textvariable=self.overview_var, style="Info.TLabel",
-                  wraplength=780, justify="left").pack(anchor="w")
+        # ===== Notebook：今日 / 设置，分离高频与低频 =====
+        nb = ttk.Notebook(self)
+        nb.pack(fill="both", expand=True, padx=10, pady=10)
+        tab_today = tk.Frame(nb, bg=C_BG)
+        tab_setup = tk.Frame(nb, bg=C_BG)
+        nb.add(tab_today, text="  今日  ")
+        nb.add(tab_setup, text="  设置  ")
+        self._active_canvas = None
+        self.bind_all("<MouseWheel>", self._on_mousewheel)
 
-        # ===== 今日执行 + 执行状态（并排）=====
-        duo = tk.Frame(content, bg=C_BG)
+        # ---------- 今日 tab ----------
+        tc = self._scrollable(tab_today)
+
+        # 指标卡：替代原来的一眼速览长文本
+        metrics = tk.Frame(tc, bg=C_BG)
+        metrics.pack(fill="x", pady=(8, 8))
+        for i in range(4):
+            metrics.columnconfigure(i, weight=1, uniform="m")
+        self.metric_delta_var = tk.StringVar(value="—")
+        self.metric_expire_var = tk.StringVar(value="—")
+        self.metric_pack_var = tk.StringVar(value="—")
+        self.metric_risk_var = tk.StringVar(value="—")
+        self._metric_card(metrics, 0, "今日净变动", self.metric_delta_var, C_PRIMARY)
+        self._metric_card(metrics, 1, "7天内到期", self.metric_expire_var, C_WARN)
+        self._metric_card(metrics, 2, "打包机会", self.metric_pack_var, C_SUCCESS)
+        self._metric_card(metrics, 3, "风险", self.metric_risk_var, C_DANGER)
+
+        # 今日执行 + 快捷操作 并排
+        duo = tk.Frame(tc, bg=C_BG)
         duo.pack(fill="x")
         duo.columnconfigure(0, weight=3)
         duo.columnconfigure(1, weight=2)
@@ -1510,79 +1637,93 @@ class App(tk.Tk):
                   style="Section.TLabel").pack(anchor="w")
         self.today_lines = tk.Frame(inner, bg=C_SURFACE)
         self.today_lines.pack(fill="x", pady=(6, 0))
+        self.today_lines.columnconfigure(1, weight=1)
         self.balance_sync_var = tk.StringVar()
-        ttk.Label(inner, textvariable=self.balance_sync_var,
-                  style="Ok.TLabel", wraplength=520).pack(anchor="w", pady=(6, 0))
+        ttk.Label(inner, textvariable=self.balance_sync_var, style="Ok.TLabel",
+                  wraplength=520, justify="left").pack(anchor="w", pady=(6, 0))
 
-        sw = self._card(duo, "执行状态", "生成前确认")
-        sw.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(0, 8))
+        # 快捷操作（右侧）：选账号 → 一键记一笔实际发生的操作（带7天过期）
+        qbox = self._card(duo, "快捷操作", "实际做了什么就点一下")
+        qbox.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(0, 8))
+        qrow = tk.Frame(qbox, bg=C_SURFACE)
+        qrow.pack(fill="x", padx=16, pady=(0, 6))
+        ttk.Label(qrow, text="账号", style="Muted.TLabel").pack(side="left")
+        self.quick_combo = ttk.Combobox(qrow, textvariable=self.quick_note_var,
+                                        state="readonly", width=12)
+        self.quick_combo.pack(side="left", padx=(4, 0))
+        self.quick_combo.bind("<<ComboboxSelected>>", lambda e: self._refresh_work_combo())
+        qbtns = tk.Frame(qbox, bg=C_SURFACE)
+        qbtns.pack(fill="x", padx=16, pady=(0, 6))
+        self.publish_btn = ttk.Button(qbtns, text="发布应用（-20）",
+                                      command=self.on_publish_app)
+        self.publish_btn.pack(side="left")
+        self.pack_btn = ttk.Button(qbtns, text="已打包（-打包消耗）",
+                                   command=self.on_quick_pack)
+        self.pack_btn.pack(side="left", padx=6)
+        self.like_btn = ttk.Button(qbtns, text="已点赞20次",
+                                   command=self.on_quick_like)
+        self.like_btn.pack(side="left", padx=6)
+        self.copy_btn = ttk.Button(qbtns, text="已复制作品",
+                                   command=self.on_quick_copy)
+        self.copy_btn.pack(side="left")
+        self.undo_btn = ttk.Button(qbtns, text="↩ 撤回",
+                                   command=self.on_undo_quick)
+        self.undo_btn.pack(side="left", padx=6)
+        qhint = tk.Frame(qbox, bg=C_SURFACE)
+        qhint.pack(fill="x", padx=16, pady=(0, 10))
+        # 上次复制记一笔：哪个号复制了大号哪个作品（跨天保留、撤回后自动回退）
+        self.last_copy_var = tk.StringVar(value="")
+        ttk.Label(qhint, textvariable=self.last_copy_var, style="Info.TLabel",
+                  wraplength=300, justify="left").pack(anchor="w")
+        self.per_copy_var = tk.StringVar(value="")
+        ttk.Label(qhint, textvariable=self.per_copy_var, style="Muted.TLabel",
+                  wraplength=300, justify="left").pack(anchor="w", pady=(2, 0))
+        self.quick_hint_var = tk.StringVar(value="")
+        ttk.Label(qhint, textvariable=self.quick_hint_var, style="Muted.TLabel",
+                  wraplength=300, justify="left").pack(anchor="w", pady=(6, 0))
+
+        # 次级操作行
+        sub = tk.Frame(tc, bg=C_BG)
+        sub.pack(fill="x", pady=(4, 4))
+        ttk.Button(sub, text="生成方案（先看再采用）",
+                   command=self.on_generate).pack(side="left")
+        ttk.Button(sub, text="作品上架推荐",
+                   command=self.on_price_recommend).pack(side="left", padx=8)
+        ttk.Button(sub, text="导出明细CSV",
+                   command=self.on_export).pack(side="left")
+        ttk.Label(sub, textvariable=self.save_status_var,
+                  style="Bg.TLabel").pack(side="right")
+
+        # 方案引导条：生成后使用，采用方案后自动隐藏
+        self.plan_tip = tk.Frame(tc, bg="#EEF4FF", highlightthickness=1,
+                                 highlightbackground="#D5E3FF")
+        self.plan_tip.pack(fill="x")
+        tk.Label(self.plan_tip,
+                 text="最省事：点「一键生成并采用」。想看细项不用重新生成——点「查看当前方案」回看全文，点「查看加减明细」逐笔核对。",
+                 bg="#EEF4FF", fg="#475467", font=(FONT, 9), wraplength=920,
+                 justify="left").pack(anchor="w", padx=12, pady=6)
+
+        # ---------- 设置 tab ----------
+        sc = self._scrollable(tab_setup)
+
+        # 执行状态（生成前确认）
+        sw = self._card(sc, "执行状态", "生成前确认")
+        sw.pack(fill="x", pady=(8, 8))
         srow = tk.Frame(sw, bg=C_SURFACE)
         srow.pack(fill="x", padx=16, pady=(0, 8))
         tk.Checkbutton(srow, text="今天已全部操作过（方案从明天排起）",
-                       variable=self.today_done_var, wraplength=330, justify="left",
+                       variable=self.today_done_var, wraplength=520, justify="left",
                        bg=C_SURFACE, fg=C_INK, activebackground=C_SURFACE,
                        selectcolor="#FFFFFF", font=(FONT, 10), anchor="w",
                        command=self._on_switch_changed).pack(anchor="w", pady=2)
         tk.Checkbutton(srow, text="今天我要打包（仅起始日打包一次）",
-                       variable=self.pack_today_var, wraplength=330, justify="left",
+                       variable=self.pack_today_var, wraplength=520, justify="left",
                        bg=C_SURFACE, fg=C_INK, activebackground=C_SURFACE,
                        selectcolor="#FFFFFF", font=(FONT, 10), anchor="w",
                        command=self._on_switch_changed).pack(anchor="w", pady=2)
 
-        # ===== 快捷操作：选账号 → 一键记一笔实际发生的操作（带7天过期）=====
-        qbox = self._card(content, "快捷操作", "实际做了什么就点一下，秒点与到期自动记")
-        qbox.pack(fill="x", pady=(0, 8))
-        qrow = tk.Frame(qbox, bg=C_SURFACE)
-        qrow.pack(fill="x", padx=16, pady=(0, 6))
-        ttk.Label(qrow, text="选择账号", style="Muted.TLabel").pack(side="left")
-        self.quick_combo = ttk.Combobox(qrow, textvariable=self.quick_note_var,
-                                        state="readonly", width=14)
-        self.quick_combo.pack(side="left", padx=(4, 14))
-        self.quick_combo.bind("<<ComboboxSelected>>", lambda e: self._refresh_work_combo())
-        self.publish_btn = ttk.Button(qrow, text="发布应用（-20，仅大号）",
-                                      command=self.on_publish_app)
-        self.publish_btn.pack(side="left")
-        self.like_btn = ttk.Button(qrow, text="已点赞20次（+点）",
-                                   command=self.on_quick_like)
-        self.like_btn.pack(side="left", padx=8)
-        self.copy_btn = ttk.Button(qrow, text="已复制大号作品",
-                                   command=self.on_quick_copy)
-        self.copy_btn.pack(side="left")
-        self.undo_btn = ttk.Button(qrow, text="↩ 撤回今天的记录",
-                                   command=self.on_undo_quick)
-        self.undo_btn.pack(side="left", padx=8)
-        qhint = tk.Frame(qbox, bg=C_SURFACE)
-        qhint.pack(fill="x", padx=16, pady=(0, 8))
-        # 上次复制记一笔：哪个号复制了大号哪个作品（跨天保留、撤回后自动回退）
-        self.last_copy_var = tk.StringVar(value="")
-        ttk.Label(qhint, textvariable=self.last_copy_var, style="Info.TLabel",
-                  wraplength=920, justify="left").pack(anchor="w")
-        self.per_copy_var = tk.StringVar(value="")
-        ttk.Label(qhint, textvariable=self.per_copy_var, style="Muted.TLabel",
-                  wraplength=920, justify="left").pack(anchor="w", pady=(2, 0))
-        self.quick_hint_var = tk.StringVar(value="")
-        ttk.Label(qhint, textvariable=self.quick_hint_var,
-                  style="Muted.TLabel", wraplength=920, justify="left").pack(anchor="w", pady=(6, 0))
-
-        # ===== 大号作品：名称 + 累计复制次数（满40需下线换新）=====
-        wbox = self._card(content, "大号作品", "满40次须下线换新；系统按方案自动累计")
-        wbox.pack(fill="x", pady=(0, 8))
-        wholder = tk.Frame(wbox, bg=C_SURFACE)
-        wholder.pack(fill="x", padx=16, pady=(0, 8))
-        self.work_list = tk.Frame(wholder, bg=C_SURFACE)
-        self.work_list.pack(fill="x")
-        self.work_tip_var = tk.StringVar(value="")
-        ttk.Label(wholder, textvariable=self.work_tip_var,
-                  style="Warn.TLabel", wraplength=920, justify="left").pack(anchor="w", pady=(6, 0))
-        wbar = tk.Frame(wholder, bg=C_SURFACE)
-        wbar.pack(fill="x", pady=(8, 0))
-        ttk.Button(wbar, text="＋ 添加作品", command=self.add_work).pack(side="left")
-        self.work_auto_var = tk.StringVar(value="")
-        ttk.Label(wbar, textvariable=self.work_auto_var,
-                  style="Ok.TLabel", wraplength=680, justify="left").pack(side="left", padx=12)
-
-        # ===== 账号 =====
-        acc_box = self._card(content, "账号", "可增删小号、改备注与当前秒点")
+        # 账号
+        acc_box = self._card(sc, "账号", "可增删小号、改备注与当前秒点")
         acc_box.pack(fill="x", pady=(0, 8))
         holder = tk.Frame(acc_box, bg=C_SURFACE)
         holder.pack(fill="x", padx=16, pady=(0, 8))
@@ -1606,8 +1747,25 @@ class App(tk.Tk):
         tk.Label(auto_bar, textvariable=self.login_auto_var, bg=C_SURFACE, fg=C_SUCCESS,
                  font=(FONT, 9)).pack(side="left", padx=10)
 
-        # ===== 规则参数 =====
-        par_box = self._card(content, "规则参数", "按实际使用情况调整，改动自动保存")
+        # 大号作品：名称 + 累计复制次数（满40需下线换新）
+        wbox = self._card(sc, "大号作品", "满40次须下线换新；系统按方案自动累计")
+        wbox.pack(fill="x", pady=(0, 8))
+        wholder = tk.Frame(wbox, bg=C_SURFACE)
+        wholder.pack(fill="x", padx=16, pady=(0, 8))
+        self.work_list = tk.Frame(wholder, bg=C_SURFACE)
+        self.work_list.pack(fill="x")
+        self.work_tip_var = tk.StringVar(value="")
+        ttk.Label(wholder, textvariable=self.work_tip_var, style="Warn.TLabel",
+                  wraplength=920, justify="left").pack(anchor="w", pady=(6, 0))
+        wbar = tk.Frame(wholder, bg=C_SURFACE)
+        wbar.pack(fill="x", pady=(8, 0))
+        ttk.Button(wbar, text="＋ 添加作品", command=self.add_work).pack(side="left")
+        self.work_auto_var = tk.StringVar(value="")
+        ttk.Label(wbar, textvariable=self.work_auto_var, style="Ok.TLabel",
+                  wraplength=680, justify="left").pack(side="left", padx=12)
+
+        # 规则参数
+        par_box = self._card(sc, "规则参数", "按实际使用情况调整，改动自动保存")
         par_box.pack(fill="x", pady=(0, 8))
         grid = tk.Frame(par_box, bg=C_SURFACE)
         grid.pack(fill="x", padx=16, pady=(0, 10))
@@ -1628,32 +1786,14 @@ class App(tk.Tk):
         for c in range(3):
             grid.columnconfigure(c, weight=1)
 
-        # ===== 主操作栏 =====
-        op = tk.Frame(content, bg=C_BG)
-        op.pack(fill="x", pady=(4, 4))
-        ttk.Button(op, text="一键生成并采用", style="Primary.TButton",
-                   command=self.on_quick_adopt).pack(side="left")
-        ttk.Button(op, text="生成方案（先看再采用）",
-                   command=self.on_generate).pack(side="left", padx=8)
-        ttk.Button(op, text="查看当前方案",
-                   command=self.on_view_current).pack(side="left", padx=8)
-        ttk.Button(op, text="查看加减明细",
-                   command=self.on_view_changes).pack(side="left")
-        ttk.Button(op, text="作品上架推荐",
-                   command=self.on_price_recommend).pack(side="left", padx=8)
-        ttk.Button(op, text="导出明细CSV",
-                   command=self.on_export).pack(side="left", padx=8)
-        ttk.Label(op, textvariable=self.save_status_var,
-                  style="Bg.TLabel").pack(side="right")
-
-        # 方案引导条：生成后使用，采用方案后自动隐藏
-        self.plan_tip = tk.Frame(content, bg="#EEF4FF", highlightthickness=1,
-                                 highlightbackground="#D5E3FF")
-        self.plan_tip.pack(fill="x")
-        tk.Label(self.plan_tip,
-                 text="最省事：点「一键生成并采用」。想看细项不用重新生成——点「查看当前方案」回看全文，点「查看加减明细」逐笔核对。",
-                 bg="#EEF4FF", fg="#475467", font=(FONT, 9), wraplength=940,
-                 justify="left").pack(anchor="w", padx=12, pady=6)
+        # 秒点批次（实时）：每个号的秒点获得日与到期日一目了然
+        bcard = self._card(sc, "秒点批次", "收入记一笔就有一批；到期没用掉会自动扣掉")
+        bcard.pack(fill="x", pady=(0, 8))
+        bcard_row = tk.Frame(bcard, bg=C_SURFACE)
+        bcard_row.pack(fill="x", padx=16, pady=(0, 10))
+        self.batch_var = tk.StringVar(value="")
+        ttk.Label(bcard_row, textvariable=self.batch_var, style="Info.TLabel",
+                  wraplength=780, justify="left").pack(anchor="w")
 
     # ---- 日期栏刷新 ----
     def _refresh_date_bar(self):
@@ -1674,138 +1814,82 @@ class App(tk.Tk):
             self.param_vars["plan_days"].set(str(c["plan_days"]))
 
     def _refresh_overview(self):
-        """一眼速览：自动汇总今日变动、近期到期、打包机会、负余额等，省去反复点窗口。"""
-        if not hasattr(self, "overview_var"):
+        """一眼速览（真实记账口径）：今日实际净变动、近期到期、打包参考、负余额、批次明细。"""
+        if not hasattr(self, "batch_var"):
             return
+        self._refresh_metrics()   # 同步刷新顶部 4 个指标卡
+        today = datetime.date.today()
         plan = getattr(self, "adopted_plan", None)
-        if not plan:
-            self.overview_var.set(
-                "尚未采用方案：填好各号当前秒点后点「一键生成并采用」，"
-                "主界面就会自动显示今日该做什么、何时到期、何时能打包。")
-            return
-        try:
-            y, m = int(plan["year"]), int(plan["month"])
-            ps, pe = int(plan["start_day"]), int(plan["end_day"])
-            dim = calendar.monthrange(y, m)[1]
-        except Exception:
-            self.overview_var.set("方案数据异常，请点「一键生成并采用」重新生成。")
-            return
 
         parts = []
-        curday = self._current_plan_day(plan)
-        # 方案进度
-        if curday is None or curday < ps:
-            parts.append("方案：%d月%d日～%d日（尚未开始，共 %d 天）" % (m, ps, pe, pe - ps + 1))
-        elif curday > pe:
-            parts.append("方案：%d月%d日～%d日（已结束，请重新生成）" % (m, ps, pe))
-        else:
-            parts.append("方案：%d月%d日～%d日，今日第 %d/%d 天，剩 %d 天"
-                         % (m, ps, pe, curday, pe, max(0, pe - curday + 1)))
+        # 方案进度（方案只作每日操作提醒，余额以真实台账为准）
+        if plan:
+            try:
+                y, m = int(plan["year"]), int(plan["month"])
+                ps, pe = int(plan["start_day"]), int(plan["end_day"])
+                curday = self._current_plan_day(plan)
+                if curday is None or curday < ps:
+                    parts.append("方案（仅提醒用）：%d月%d日～%d日（尚未开始）" % (m, ps, pe))
+                elif curday > pe:
+                    parts.append("方案（仅提醒用）：%d月%d日～%d日（已结束，可重新生成）" % (m, ps, pe))
+                else:
+                    parts.append("方案（仅提醒用）：%d月%d日～%d日，今日第 %d/%d 天"
+                                 % (m, ps, pe, curday, pe))
+            except Exception:
+                pass
 
-        # 今日按方案净变动（余额曲线今日值 - 前一日值；首日与起始余额比）
-        bmap = plan.get("balance_curve") or {}
-        if curday is not None:
-            prev = str(int(curday) - 1)
-            delta_sum = 0.0
-            got = False
-            for note, v in (bmap.get(str(curday)) or {}).items():
-                base = (bmap.get(prev) or {}).get(note,
-                        (plan.get("start_bal") or {}).get(note, v))
-                try:
-                    delta_sum += float(v) - float(base)
-                    got = True
-                except Exception:
-                    pass
-            if got:
-                parts.append("今日按方案净变动 %+g 点" % round(delta_sum, 2))
+        # 今日实际净变动（真实流水：手动操作 + 登录奖励 + 自动扣除 + 撤回）
+        delta = self._today_real_delta()
+        parts.append("今日实际净变动 %+g 点" % round(delta, 2) if abs(delta) > 0.004
+                     else "今日实际净变动 0 点")
 
-        # 7 天内到期：按真实日期分组，跨月自动显示下个月
-        today = datetime.date.today()
+        # 7 天内到期：从真实批次台账统计（没用掉会流失），按到期日分组
         due = {}
-        for note, batches in (plan.get("expiry_info") or {}).items():
-            for b in batches:
+        for r in getattr(self, "rows", []):
+            note = r.note_var.get().strip()
+            if not note:
+                continue
+            for b in self._ledger_active(note):
                 try:
-                    e, a = int(b[1]), float(b[2])
-                    edate = _real_date(y, m, e)  # 支持 e<=0 往前跨月（勾选今晚过期的批次）
-                    left = (edate - today).days
-                    if 0 <= left <= 7:
-                        due.setdefault(edate, []).append((note, a))
+                    edate = datetime.date.fromisoformat(b["expire"])
                 except Exception:
                     continue
+                left = (edate - today).days
+                if 0 <= left <= 7:
+                    due.setdefault(edate, []).append((note, float(b.get("remaining", 0) or 0)))
         if due:
             chunks = []
             for edate in sorted(due)[:2]:
                 items = "、".join("%s %g点" % (n, a) for n, a in due[edate])
-                chunks.append("%s %s" % (edate.strftime("%Y-%m-%d 00:00"), items))
+                chunks.append("%s：%s" % (edate.strftime("%Y-%m-%d"), items))
             parts.append("⚠ 7天内到期：" + "；".join(chunks) + "（没用掉会流失）")
         else:
             parts.append("7天内无秒点到期")
 
-        # 快捷操作产生的大号收款批次：按到期日展示（如3个小号同日复制→240点7天后到期）
-        mb_due = {}
-        for b in getattr(self, "manual_batches", []):
-            if b.get("revoked"):
-                continue
-            try:
-                exp = datetime.date.fromisoformat(b["expire"])
-                left = (exp - today).days
-                if 0 <= left <= 7:
-                    mb_due.setdefault(exp, []).append((b.get("name", "作品"), float(b["amount"]),
-                                                        b.get("from", "")))
-            except Exception:
-                continue
-        if mb_due:
-            chunks = []
-            for exp in sorted(mb_due)[:2]:
-                items = mb_due[exp]
-                total = round(sum(a for _, a, _ in items), 2)
-                names = "、".join("%s%g点" % (n, a) for n, a, _ in items[:3])
-                if len(items) > 3:
-                    names += "等%d笔" % len(items)
-                chunks.append("%s 共%g点（%s）" % (exp.strftime("%Y-%m-%d 00:00"), total, names))
-            parts.append("⚠ 大号快捷收款到期：" + "；".join(chunks) + "（没用掉会流失）")
-
-        # 打包机会：大号日终余额首次达到打包线的日期
+        # 打包参考：当前大号余额 vs 打包线（软件不自动扣，打包后可点快捷操作记一笔）
         big_note = None
+        big_row = None
         for r in getattr(self, "rows", []):
             if getattr(r, "role", "") == "big":
                 big_note = r.note_var.get().strip() or r.role_var.get()
+                big_row = r
                 break
         pack_cost = 0.0
-        for key in ("pack_cost",):
+        try:
+            pack_cost = float(self.param_vars["pack_cost"].get() or 0)
+        except Exception:
+            pack_cost = 0.0
+        if big_row is not None and pack_cost > 0:
             try:
-                pack_cost = float((self.param_vars[key].get() or 0) if hasattr(self, "param_vars")
-                                  and key in self.param_vars else 0)
-            except Exception:
-                pass
-        pack_day = None
-        if big_note and pack_cost > 0:
-            for d in sorted(bmap, key=lambda x: int(x)):
-                if curday is not None and int(d) < int(curday):
-                    continue
-                try:
-                    if float((bmap[d] or {})[big_note]) >= pack_cost:
-                        pack_day = (int(d), float(bmap[d][big_note]))
-                        break
-                except Exception:
-                    continue
-        if pack_day:
-            parts.append("打包机会：%d月%d日起 %s 可达 %g 点（线 %g，软件不自动扣）"
-                         % (m, pack_day[0], big_note, pack_day[1], pack_cost))
-        elif big_note and pack_cost > 0:
-            peak = (-1.0, None)
-            for d in sorted(bmap, key=lambda x: int(x)):
-                if curday is not None and int(d) < int(curday):
-                    continue
-                try:
-                    v = float((bmap[d] or {})[big_note])
-                    if v > peak[0]:
-                        peak = (v, int(d))
-                except Exception:
-                    continue
-            if peak[1] is not None:
-                parts.append("打包：%s 规划期内最高约 %g 点，距打包线 %g 还差 %g 点"
-                             % (big_note, peak[0], pack_cost, round(max(0, pack_cost - peak[0]), 2)))
+                bal = float(big_row.bal_var.get() or 0)
+            except ValueError:
+                bal = 0.0
+            if bal >= pack_cost:
+                parts.append("打包：%s 当前 %g 点，已达打包线 %g（打包后记得记一笔）"
+                             % (big_note, bal, pack_cost))
+            else:
+                parts.append("打包：%s 距打包线 %g 还差 %g 点"
+                             % (big_note, pack_cost, round(pack_cost - bal, 2)))
 
         # 负余额告警
         negs = []
@@ -1819,7 +1903,24 @@ class App(tk.Tk):
         if negs:
             parts.append("⚠ 负余额（后端照扣）：" + "、".join(negs))
 
-        self.overview_var.set("  ｜  ".join(parts))
+        # 设置页「秒点批次」明细：每个号仍有效的批次（获得日→到期日→剩余）
+        lines = []
+        for r in getattr(self, "rows", []):
+            note = r.note_var.get().strip()
+            if not note:
+                continue
+            acts = self._ledger_active(note)
+            if acts:
+                bits = "；".join("%s获得→%s到期 剩%g点"
+                                 % (b.get("date", "?")[5:], b.get("expire", "?")[5:],
+                                    float(b.get("remaining", 0) or 0))
+                                 for b in acts[:6])
+                if len(acts) > 6:
+                    bits += "（等%d批）" % len(acts)
+                lines.append("%s：%s" % (note, bits))
+            else:
+                lines.append("%s：暂无有效批次（余额可能全部已用掉/过期/为欠费）" % note)
+        self.batch_var.set("\n".join(lines) if lines else "还没有账号。")
 
     # ---- 今日执行面板：按系统日期每天自动更新 ----
     def _tick_today(self, check_only=False):
@@ -1869,27 +1970,25 @@ class App(tk.Tk):
                       text="方案已到 %d月%d日 结束，请重新生成并采用新方案。" % (pend.month, pend.day),
                       style="Warn.TLabel", wraplength=520).pack(anchor="w")
             return
-        # 到期预警：平台优先消耗快到期的秒点（先获得的先扣），到期没用掉会自然流失
+        # 到期预警（真实台账）：平台优先消耗快到期的秒点，到期没用掉会自然流失
         def _expiry_warnings(day_obj):
             lines = []
-            try:
-                y_, m_ = int(plan["year"]), int(plan["month"])
-                days_ = int(plan.get("end_day") or calendar.monthrange(y_, m_)[1])
-            except Exception:
-                return lines
-            for note, batches in (plan.get("expiry_info") or {}).items():
-                for b in batches:
+            for r in getattr(self, "rows", []):
+                note = r.note_var.get().strip()
+                if not note:
+                    continue
+                for b in self._ledger_active(note):
                     try:
-                        e, a = int(b[1]), float(b[2])
-                        edate = _real_date(y_, m_, e)  # 支持 e<=0 往前跨月
+                        edate = datetime.date.fromisoformat(b["expire"])
                     except Exception:
                         continue
+                    rem = float(b.get("remaining", 0) or 0)
                     if edate == day_obj:
                         lines.append("⚠ %s：%g 点今天到期（%s），没用掉今天就流失！" %
-                                     (note, a, edate.strftime("%Y-%m-%d 00:00")))
+                                     (note, rem, edate.strftime("%Y-%m-%d")))
                     elif edate == day_obj + datetime.timedelta(days=1):
                         lines.append("⚠ %s：%g 点明天到期（%s），尽快用掉" %
-                                     (note, a, edate.strftime("%Y-%m-%d 00:00")))
+                                     (note, rem, edate.strftime("%Y-%m-%d")))
             return lines
 
         day_actions = actions.get(str(now.day), {})
@@ -1897,21 +1996,35 @@ class App(tk.Tk):
         if not day_actions and not warns:
             ttk.Label(self.today_lines, text="今日无安排（休息日）。", style="Muted.TLabel").pack(anchor="w")
             return
-        bmap = plan.get("balance_curve") or {}
-        prev = str(int(now.day) - 1)
-        for note, acts in day_actions.items():
-            extra = ""
-            try:
-                v = float((bmap.get(str(now.day)) or {})[note])
-                base = (bmap.get(prev) or {}).get(note,
-                        (plan.get("start_bal") or {}).get(note, v))
-                extra = "（今日净 %+g）" % round(v - float(base), 2)
-            except Exception:
-                pass
-            txt = "· %s：%s%s" % (note, "、".join(acts) if acts else "静默（不登录、不操作）", extra)
-            ttk.Label(self.today_lines, text=txt, wraplength=520).pack(anchor="w")
+        row = 0
+        # 到期预警单独占行（红色）
         for w in warns:
-            ttk.Label(self.today_lines, text=w, style="Danger.TLabel", wraplength=520).pack(anchor="w")
+            tk.Label(self.today_lines, text=w, bg=C_SURFACE, fg=C_DANGER,
+                     font=(FONT, 9), anchor="w", wraplength=460,
+                     justify="left").grid(row=row, column=0, columnspan=3,
+                                          sticky="w", pady=2)
+            row += 1
+        for note, acts in day_actions.items():
+            # 今日净变动按真实台账流水（含自动扣除/登录奖励/手动操作）
+            d = round(self._today_real_delta(note), 2)
+            delta_txt, dcolor = ("%+g" % d), C_MUTED
+            if d > 0.004:
+                dcolor = C_SUCCESS
+            elif d < -0.004:
+                dcolor = C_DANGER
+            tk.Label(self.today_lines, text=note, bg=C_SURFACE, fg=C_INK,
+                     font=(FONT, 10, "bold"), anchor="w",
+                     width=10).grid(row=row, column=0, sticky="w", pady=2)
+            tk.Label(self.today_lines,
+                     text="、".join(acts) if acts else "静默（不操作）",
+                     bg=C_SURFACE, fg=C_INK, font=(FONT, 10), anchor="w",
+                     wraplength=340, justify="left").grid(
+                row=row, column=1, sticky="w", padx=(8, 0), pady=2)
+            if delta_txt:
+                tk.Label(self.today_lines, text=delta_txt, bg=C_SURFACE,
+                         fg=dcolor, font=(FONT, 10, "bold"), anchor="e",
+                         width=10).grid(row=row, column=2, sticky="e", pady=2)
+            row += 1
 
     # ---- 查看当前方案：确保快照里有完整全文（兼容旧方案）----
     def _ensure_plan_text(self, plan):
@@ -2059,6 +2172,211 @@ class App(tk.Tk):
             self.login_auto_var.set("每天自动 +%g 点 / +1 天，周日不领，满 %d 天停"
                                     % (bonus, cap))
 
+    # ===== 真实记账（只扣不加）模式：秒点批次台账 =====
+    def _ledger_expiry_days(self):
+        return max(1, int(self._read_param("expiry_days", DEFAULTS["expiry_days"])))
+
+    def _ledger_add(self, note, amount, date=None, op_id=None, src=""):
+        """新增一笔秒点批次：获得日=date（默认今天），过期日=date+有效期。"""
+        try:
+            amount = float(amount)
+        except Exception:
+            return
+        if amount <= 0.004 or not note:
+            return
+        d = date or datetime.date.today()
+        batches = self.ledger.setdefault(note, [])
+        batches.append({
+            "id": "b%012x" % time.time_ns(),
+            "date": d.isoformat(), "amount": round(amount, 2),
+            "expire": (d + datetime.timedelta(days=self._ledger_expiry_days())).isoformat(),
+            "remaining": round(amount, 2),
+            "op_id": op_id or "", "src": src,
+        })
+
+    def _ledger_consume(self, note, need, consumer=""):
+        """从最快到期的批次开始扣 need 点（模拟平台优先消耗快过期秒点）。
+        返回 [{id, amt}]，撤回时按它精确补回原批次；台账不够扣的部分视为欠费。"""
+        try:
+            need = round(float(need or 0), 2)
+        except Exception:
+            return []
+        if need <= 0.004 or not note:
+            return []
+        batches = sorted(self.ledger.get(note, []),
+                         key=lambda b: (b.get("expire", ""), b.get("date", "")))
+        rest = need
+        used = []
+        for b in batches:
+            if rest <= 0.004:
+                break
+            rem = float(b.get("remaining", 0) or 0)
+            if rem <= 0.004:
+                continue
+            take = min(rem, rest)
+            b["remaining"] = round(rem - take, 2)
+            rest = round(rest - take, 2)
+            used.append({"id": b["id"], "amt": round(take, 2)})
+        return used
+
+    def _ledger_restore(self, used):
+        """撤回时把当初扣掉的量补回原批次（同日内精确还原）。"""
+        if not used:
+            return
+        index = {}
+        for batches in self.ledger.values():
+            for b in batches:
+                index[b.get("id")] = b
+        for u in used:
+            b = index.get(u.get("id"))
+            if b is not None:
+                b["remaining"] = round(float(b.get("remaining", 0) or 0)
+                                       + float(u.get("amt", 0) or 0), 2)
+
+    def _ledger_remove_op(self, op_id):
+        """撤回时删掉该操作新增的批次（整批作废）。"""
+        if not op_id:
+            return
+        for note in list(self.ledger.keys()):
+            keep = [b for b in self.ledger[note] if b.get("op_id") != op_id]
+            if keep:
+                self.ledger[note] = keep
+            else:
+                self.ledger.pop(note, None)
+
+    def _ledger_active(self, note):
+        """某账号当前仍有效的批次（剩余>0 且未到流失时间），按到期日排序。"""
+        today = datetime.date.today().isoformat()
+        out = [b for b in self.ledger.get(note, [])
+               if float(b.get("remaining", 0) or 0) > 0.004
+               and b.get("expire", "") >= today]
+        out.sort(key=lambda b: (b.get("expire", ""), b.get("date", "")))
+        return out
+
+    def _set_bal(self, row, newv):
+        """统一改账号余额显示，并同步台账比对的基准值（避免误判为手动调整）。"""
+        self._binding_saves = True
+        try:
+            row.bal_var.set("%g" % newv)
+        finally:
+            self._binding_saves = False
+        try:
+            row.bal_last = round(float(newv), 2)
+        except Exception:
+            pass
+
+    def _on_balance_edit(self, row):
+        """用户手动改「当前秒点」（失焦时结算差额）：台账同步加减并记一笔调整流水。"""
+        if getattr(self, "_binding_saves", False):
+            return
+        try:
+            newv = round(float(row.bal_var.get() or 0), 2)
+        except ValueError:
+            return
+        old = round(float(getattr(row, "bal_last", newv) or 0), 2)
+        delta = round(newv - old, 2)
+        row.bal_last = newv
+        note = row.note_var.get().strip()
+        if not note or abs(delta) <= 0.004:
+            return
+        entry = {
+            "ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "day": datetime.date.today().day, "note": note, "delta": delta,
+            "before": old, "after": newv, "login_delta": 0,
+            "reason": "手动调整余额%+g" % delta, "direction": "手动调整",
+            "source": "adjust",
+        }
+        if delta > 0:
+            self._ledger_add(note, delta, src="adjust")
+        else:
+            entry["consumed"] = self._ledger_consume(note, -delta, consumer="手动调整")
+        self._append_change_log([entry])
+        self._auto_save()
+        try:
+            self._refresh_overview()
+        except Exception:
+            pass
+
+    def _migrate_ledger(self, data):
+        """旧配置迁移（只做一次）：当前余额 → 期初批次，未过期的大号收款批次并入台账。
+
+        旧数据无法知道每笔秒点的真实获得日，统一以迁移日为准；勾选了「今天有今晚
+        12点过期的秒点」的号，按当前余额均分7份、从今晚起每天到期一份。
+        注意：大号收款批次（manual_batches）的金额已含在当前余额里，期初批次要
+        先把这部分扣掉再建，避免重复计数。
+        """
+        self.ledger = {}
+        today = datetime.date.today()
+        ed = self._ledger_expiry_days()
+        big_note = None
+        for r in getattr(self, "rows", []):
+            if r.role == "big":
+                big_note = r.note_var.get().strip()
+                break
+        # 先并入未过期的大号收款批次，并统计其总额（从期初余额中剔除）
+        mb_total = 0.0
+        if big_note:
+            for b in data.get("manual_batches", []) or []:
+                if b.get("revoked"):
+                    continue
+                try:
+                    amt = float(b["amount"])
+                    exp = datetime.date.fromisoformat(b["expire"])
+                except Exception:
+                    continue
+                if amt <= 0.004 or exp < today:
+                    continue
+                self.ledger.setdefault(big_note, []).append({
+                    "id": "b%012x" % time.time_ns(),
+                    "date": str(b.get("date") or today.isoformat()),
+                    "amount": round(amt, 2), "expire": b["expire"],
+                    "remaining": round(amt, 2),
+                    "op_id": str(b.get("op_id") or ""), "src": "migrate"})
+                mb_total += amt
+        for a in data.get("accounts", []) or []:
+            note = str(a.get("note") or "").strip()
+            try:
+                bal = float(a.get("balance") or 0)
+            except Exception:
+                bal = 0.0
+            if note == big_note:
+                bal -= mb_total   # 收款批次已单独建账，期初剔除避免重复
+            if not note or bal <= 0.004:
+                continue
+            if a.get("expire_today"):
+                per = round(bal / 7.0, 2)
+                for i in range(7):
+                    d = today + datetime.timedelta(days=i)
+                    amt = per if i < 6 else round(bal - per * 6, 2)
+                    if amt > 0.004:
+                        self.ledger.setdefault(note, []).append({
+                            "id": "b%012x" % time.time_ns(),
+                            "date": (d - datetime.timedelta(days=ed)).isoformat(),
+                            "amount": amt, "expire": d.isoformat(),
+                            "remaining": amt, "op_id": "", "src": "migrate"})
+            else:
+                self.ledger.setdefault(note, []).append({
+                    "id": "b%012x" % time.time_ns(),
+                    "date": today.isoformat(), "amount": round(bal, 2),
+                    "expire": (today + datetime.timedelta(days=ed)).isoformat(),
+                    "remaining": round(bal, 2), "op_id": "", "src": "migrate"})
+
+    def _today_real_delta(self, note=None):
+        """今天实际净变动（真实记账口径）：手动操作 + 登录奖励 + 自动扣除 + 撤回。"""
+        today = datetime.date.today().isoformat()
+        total = 0.0
+        for e in getattr(self, "change_log", []) or []:
+            try:
+                day = str(e.get("biz") or str(e.get("ts", ""))[:10])
+                if day != today:
+                    continue
+                if note and e.get("note") != note:
+                    continue
+                total += float(e.get("delta", 0))
+            except Exception:
+                continue
+        return total
+
     def _auto_login_settle(self, silent=False):
         """每天自动领登录奖励：未满上限的号 +登录奖励、本月已领天数 +1。
 
@@ -2134,6 +2452,9 @@ class App(tk.Tk):
                     r.login_var.set(str(lc + 1))
                 finally:
                     self._binding_saves = False
+                r.bal_last = newv
+                # 台账记一笔登录奖励批次（获得日=补算日 d，过期日=d+有效期）
+                self._ledger_add(note, bonus, date=d, src="login")
                 entries.append({
                     "ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     "day": d.day, "note": note, "delta": round(bonus, 2),
@@ -2168,170 +2489,118 @@ class App(tk.Tk):
         return bool(entries)
 
     def _advance_balances(self):
-        """把各号「当前秒点 / 已领登录天数」按方案推进到今天。
+        """真实记账模式（只扣不加）：把各号余额按「真实台账」推进到今天。
 
-        用「每日增量」推进而非直接套方案绝对值：这样你在中途手动改过的余额
-        会作为新基准保留，之后的扣/加继续在你的数值上叠加，不会被方案冲掉。
+        软件只会自动扣，绝不会自动加：
+        1) 到期流失：过期日已过的批次，剩余点数清零（平台先扣快过期的，剩下没用掉的流失）；
+        2) 每日后端扣费：每号 后端项目数×每项目每天扣（周日也照扣），从最快到期的批次扣起。
+        收入只来自：快捷操作手动记录 + 每日登录奖励（自动领的那笔也是真实批次）。
+        同一天只结算一次（水位 ledger_settle_date）；关软件多天再打开按天补算。
         """
-        plan = getattr(self, "adopted_plan", None)
-        if not plan:
-            return False
-        if not plan.get("balance_curve"):
-            if not self._rebuild_plan_curves(plan):
-                return False
-        try:
-            py, pm = int(plan["year"]), int(plan["month"])
-            ps, pe = int(plan["start_day"]), int(plan["end_day"])
-        except Exception:
-            return False
         today = datetime.date.today()
-        done = bool(self.today_done_var.get())
+        fee = float(self._read_param("backend_projects", DEFAULTS["backend_projects"])) * \
+            float(self._read_param("backend_per_day", DEFAULTS["backend_per_day"]))
 
-        # 目标日：方案当月内取今天/昨天；早于方案月取起始日前一天；晚于方案月取月末
-        if (today.year, today.month) < (py, pm):
-            target = ps - 1
-        elif (today.year, today.month) > (py, pm):
-            target = pe
-        else:
-            target = today.day if done else today.day - 1
-            target = min(max(target, ps - 1), pe)
-
-        last = plan.get("last_advance_day")
+        last = None
+        if getattr(self, "ledger_settle_date", None):
+            try:
+                last = datetime.date.fromisoformat(self.ledger_settle_date)
+            except Exception:
+                last = None
         if last is None:
-            # 新方案以「起始日」为基准：用户填的当前秒点是起始日操作前的真实
-            # 余额，起始日当天的收益不补算；勾选「今天已操作」才推进到收盘。
-            plan["last_advance_day"] = ps
-            last = ps
-        last = int(last)
-        # 标记语义 eod：True=标记日 d 表示「第 d 天收盘」余额（含当天动作）；
-        # False=起始日标记表示「操作前余额」（刚采用方案、还没勾选已操作）。
-        # 旧版方案没有该标记：标记日大于起始日的按收盘理解。
-        eod = bool(plan.get("eod_marker", last > ps))
-        if last == target and (eod or done or target != ps):
-            self._set_balance_sync_note(plan, target, unchanged=True)
+            days = [today]          # 首次使用/首次升级：只结算今天，不补历史
+        elif last >= today:
+            try:
+                self.balance_sync_var.set(
+                    "✓ 今日已结算：收入只在快捷操作/登录奖励时增加；到期与后端扣费自动扣。")
+            except Exception:
+                pass
             return False
+        else:
+            days = []
+            d = last + datetime.timedelta(days=1)
+            while d <= today:
+                days.append(d)
+                d += datetime.timedelta(days=1)
+        self.ledger_settle_date = today.isoformat()
 
-        bal_curve = plan.get("balance_curve", {})
-        login_curve = plan.get("login_curve", {})
-        start_bal = plan.get("start_bal", {})
-        start_login = plan.get("start_login", {})
-        cap = int(plan.get("login_cap", 7))
-        login_bonus = float(plan.get("login_bonus", DEFAULTS["login_bonus"]))
-
-        def _eod(d, flag):
-            # 标记日 d 是否按「当日收盘」取曲线值
-            return d > ps or (d == ps and flag)
-
-        prev_eod = eod
-        tgt_eod = eod or done or target > ps
-
-        def bval(d, flag, note):
-            fb = float(start_bal.get(note, 0))
-            if d < ps or not _eod(d, flag):
-                return fb
-            return self._curve_value(bal_curve, d, note, fb)
-
-        def lval(d, flag, note):
-            fb = int(start_login.get(note, 0))
-            if d < ps or not _eod(d, flag):
-                return fb
-            return int(round(self._curve_value(login_curve, d, note, fb)))
-
-        changed = False
-        log_entries = []
-        direction = "回退" if target < last else "推进"
-        self._binding_saves = True
-        try:
+        entries = []
+        loss_total = 0.0
+        fee_total = 0.0
+        for d in days:
+            day_key = d.isoformat()
+            # 1) 到期流失：过期日早于 d 的批次（过期日当天结束的午夜清零）
             for r in self.rows:
                 note = r.note_var.get().strip()
-                if not note or note not in start_bal:
-                    continue  # 新增/改名的号不在方案内，跳过
-                delta = bval(target, tgt_eod, note) - bval(last, prev_eod, note)
-                try:
-                    cur = float(r.bal_var.get() or 0)
-                except ValueError:
-                    cur = 0.0
-                # 登录天数按同样增量推进/回退
-                ldelta = lval(target, tgt_eod, note) - lval(last, prev_eod, note)
-                # 登录收益统一由「每天自动领登录奖励」发放：这里把登录部分从增量里剔除，
-                # 避免同一天既按方案推进又自动领取，导致余额多算 100。
-                if ldelta:
-                    delta -= ldelta * login_bonus
-                    ldelta = 0
-                try:
-                    lcur = int(r.login_var.get() or 0)
-                except ValueError:
-                    lcur = 0
-                mdelta = 0.0
-                mlogin = 0
-                if abs(delta) > 0.005:
-                    # 允许余额为负并如实显示：平台后端照扣，扣超了就是欠费，
-                    # 旧版「扣成负数就跳过该号」会让余额卡住不动，反而对不上账。
-                    newv = round(cur + delta, 2)
-                    r.bal_var.set("%g" % newv)
-                    mdelta = round(delta, 2)
-                    changed = True
-                if ldelta:
-                    lnew = max(0, min(cap, lcur + ldelta))
-                    if lnew != lcur:
-                        r.login_var.set(str(lnew))
-                        mlogin = lnew - lcur
-                        changed = True
-                if mdelta or mlogin:
-                    acts = (plan.get("actions", {}).get(str(target), {}) or {}).get(note, [])
-                    log_entries.append({
+                if not note:
+                    continue
+                loss = 0.0
+                lost_bits = []
+                for b in self.ledger.get(note, []):
+                    rem = float(b.get("remaining", 0) or 0)
+                    if rem > 0.004 and b.get("expire", "") < day_key:
+                        loss += rem
+                        b["remaining"] = 0.0
+                        lost_bits.append("%s获得的%g点" % (b.get("date", "?")[5:], rem))
+                if loss > 0.004:
+                    try:
+                        cur = float(r.bal_var.get() or 0)
+                    except ValueError:
+                        cur = 0.0
+                    newv = round(cur - loss, 2)
+                    self._set_bal(r, newv)
+                    entries.append({
                         "ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                        "day": int(target), "note": note,
-                        "delta": mdelta, "before": round(cur, 2),
-                        "after": round(cur + mdelta, 2),
-                        "login_delta": mlogin,
-                        "reason": "、".join(acts) if acts else direction,
-                        "direction": direction,
+                        "biz": day_key, "day": d.day, "note": note,
+                        "delta": -round(loss, 2), "before": round(cur, 2),
+                        "after": newv, "login_delta": 0,
+                        "reason": "到期流失（%s）" % "、".join(lost_bits[:3])
+                        + ("等%d批" % len(lost_bits) if len(lost_bits) > 3 else ""),
+                        "direction": "自动扣除", "source": "auto",
                     })
-            # 作品累计复制次数按方案曲线推进（用增量，保留用户手改/快捷操作累加的值）
-            wc_curve = plan.get("work_copy_curve") or {}
-            plan_works = plan.get("works") or []
-            if wc_curve and plan_works:
-                plan_names = {str(w.get("name", "")) for w in plan_works}
-                def _wbase(name):
-                    for w in plan_works:
-                        if str(w.get("name", "")) == name:
-                            try:
-                                return int(w.get("copies", 0))
-                            except Exception:
-                                return 0
-                    return 0
-                def wval(d, flag, name):
-                    if d < ps or not _eod(d, flag):
-                        return _wbase(name)
-                    v = (wc_curve.get(str(d)) or {}).get(name)
-                    return _wbase(name) if v is None else int(round(float(v)))
-                for wrow in getattr(self, "work_rows", []):
-                    wname = wrow.name_var.get().strip()
-                    if not wname or wname not in plan_names:
+                    loss_total += loss
+            # 2) 每日后端扣费（周日也照扣；不够扣就记欠费、余额如实变负）
+            if fee > 0.004:
+                for r in self.rows:
+                    note = r.note_var.get().strip()
+                    if not note:
                         continue
-                    wdelta = wval(target, tgt_eod, wname) - wval(last, prev_eod, wname)
-                    if wdelta:
-                        try:
-                            wcur = int(wrow.copies_var.get() or 0)
-                        except ValueError:
-                            wcur = 0
-                        wrow.copies_var.set(str(max(0, wcur + wdelta)))
-                        changed = True
-        finally:
-            self._binding_saves = False
+                    self._ledger_consume(note, fee, consumer="后端扣费")
+                    try:
+                        cur = float(r.bal_var.get() or 0)
+                    except ValueError:
+                        cur = 0.0
+                    newv = round(cur - fee, 2)
+                    self._set_bal(r, newv)
+                    entries.append({
+                        "ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "biz": day_key, "day": d.day, "note": note,
+                        "delta": -round(fee, 2), "before": round(cur, 2),
+                        "after": newv, "login_delta": 0,
+                        "reason": "每日后端扣费 %g" % fee,
+                        "direction": "自动扣除", "source": "auto",
+                    })
+                    fee_total += fee
 
-        plan["last_advance_day"] = target
-        if target < ps:
-            plan["eod_marker"] = False
-        elif tgt_eod or last > ps:
-            plan["eod_marker"] = True
-        if log_entries:
-            self._append_change_log(log_entries)
-        self._auto_save()   # 推进日期必须落盘，避免重启后重复叠加同一段增量
-        self._set_balance_sync_note(plan, target, unchanged=not changed,
-                                    rolled_back=target < last)
-        return changed
+        if entries:
+            self._append_change_log(entries)
+        self._auto_save()   # 结算必须落盘，避免重启后重复扣同一天
+        try:
+            if loss_total > 0.004 or fee_total > 0.004:
+                bits = []
+                if loss_total > 0.004:
+                    bits.append("到期流失 %g 点" % round(loss_total, 2))
+                if fee_total > 0.004:
+                    bits.append("后端扣费 %g 点" % round(fee_total, 2))
+                self.balance_sync_var.set(
+                    "✓ 已自动扣除：%s（收入不会自动加，只在快捷操作/登录奖励时增加）。"
+                    % "、".join(bits))
+            else:
+                self.balance_sync_var.set(
+                    "✓ 今日无到期流失；后端扣费已按天扣完。收入只在快捷操作/登录奖励时增加。")
+        except Exception:
+            pass
+        return bool(entries)
 
     def _ensure_log_seq(self):
         """给每一笔记录分配稳定编号（含旧配置），撤回按编号关联，不删原记录。"""
@@ -2431,6 +2700,10 @@ class App(tk.Tk):
                     getattr(row, "expire_today_var", None)):
             if var is not None:
                 var.trace_add("write", self._schedule_save)
+        # 手动改「当前秒点」失焦时：差额记一笔调整、台账同步加减
+        if getattr(row, "bal_entry", None) is not None:
+            row.bal_entry.bind("<FocusOut>", lambda e, rr=row: self._on_balance_edit(rr))
+            row.bal_entry.bind("<Return>", lambda e, rr=row: (self._on_balance_edit(rr), "break")[1])
 
     def _on_switch_changed(self):
         self._refresh_date_bar()
@@ -2634,6 +2907,8 @@ class App(tk.Tk):
             return "like"
         if reason.startswith("发布应用"):
             return "publish"
+        if reason.startswith("打包-"):
+            return "pack"
         if reason.startswith("收款:"):
             return "income"
         if reason.startswith("复制") and delta < 0:
@@ -2784,11 +3059,7 @@ class App(tk.Tk):
         except ValueError:
             cur = 0.0
         newv = round(cur + delta, 2)
-        self._binding_saves = True
-        try:
-            r.bal_var.set("%g" % newv)
-        finally:
-            self._binding_saves = False
+        self._set_bal(r, newv)
         today = datetime.date.today()
         self._append_change_log([{
             "ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -2801,6 +3072,12 @@ class App(tk.Tk):
             self.change_log[-1]["created_work"] = created_work
         if work_name:
             self.change_log[-1]["work_name"] = work_name
+        # 台账：加秒点记新批次；扣秒点从最快到期的批次扣（撤回可精确回补）
+        if delta > 0.004:
+            self._ledger_add(note, delta, op_id=op_id, src="quick")
+        elif delta < -0.004:
+            self.change_log[-1]["consumed"] = self._ledger_consume(
+                note, -delta, consumer=reason)
         if big_gain > 0:
             expire_days = int(self._read_param("expiry_days", DEFAULTS["expiry_days"]))
             self.manual_batches.append({
@@ -2838,6 +3115,30 @@ class App(tk.Tk):
         self._auto_save()
         self._refresh_quick_hint("已在平台发布「%s」并记录：%s -%d 点；新作品累计复制从 0 开始。"
                                  % (name, note, cost))
+
+    def on_quick_pack(self):
+        """已打包：仅大号可点，扣打包消耗点并记流水（真实记账：扣了才准）。"""
+        note = self.quick_note_var.get()
+        r = self._find_row_by_note(note) if note else None
+        if r is None:
+            messagebox.showwarning("提示", "请先在下拉框选择账号。", parent=self)
+            return
+        if r.role != "big":
+            messagebox.showwarning("仅大号可用", "「已打包」只有大号可以操作，请切换到大号。", parent=self)
+            return
+        cost = float(self._read_param("pack_cost", DEFAULTS["pack_cost"]))
+        try:
+            cur = float(r.bal_var.get() or 0)
+        except ValueError:
+            cur = 0.0
+        if cur < cost:
+            if not messagebox.askyesno("余额不足",
+                                       "大号当前 %g 点，打包需 %g 点，扣完会变成负数（欠费）。仍要记录吗？"
+                                       % (cur, cost), parent=self):
+                return
+        self._log_manual(note, -cost, "打包-%g" % cost)
+        self._auto_save()
+        self._refresh_quick_hint("已记录：%s 打包 -%g 点；如实际没打包成功，请点「↩ 撤回」。" % (note, cost))
 
     def on_quick_like(self):
         """已点赞20次：选中账号按 like_gain×like_per_day 加秒点，记7天到期。每号每天一次。"""
@@ -2989,7 +3290,8 @@ class App(tk.Tk):
             head = es[0]
             ts = str(head.get("ts", ""))[11:16] or "—"
             kind = self._op_kind(head)
-            kind_cn = {"like": "点赞", "copy": "复制", "publish": "发布"}.get(kind, kind)
+            kind_cn = {"like": "点赞", "copy": "复制", "publish": "发布",
+                       "pack": "打包"}.get(kind, kind)
             total = 0.0
             for e in es:
                 try:
@@ -3059,7 +3361,7 @@ class App(tk.Tk):
                 except ValueError:
                     cur = 0.0
                 newv = round(cur - total, 2)
-                r.bal_var.set("%g" % newv)
+                self._set_bal(r, newv)
                 news[n] = (cur, newv)
         finally:
             self._binding_saves = False
@@ -3079,6 +3381,11 @@ class App(tk.Tk):
                 "work_name": e.get("work_name", ""),
             })
         self._append_change_log(undo_entries)
+        # 台账回滚：该操作新增的批次整批作废；当初扣掉的量精确补回原批次
+        for e in related:
+            self._ledger_remove_op(e.get("op_id"))
+        for e in related:
+            self._ledger_restore(e.get("consumed"))
         # 大号收款批次作废（明细里仍可见，标注已撤回）
         for b in getattr(self, "manual_batches", []):
             if str(b.get("op_id") or "") in op_ids:
@@ -3217,8 +3524,11 @@ class App(tk.Tk):
 
     def delete_row(self, row):
         if row in self.rows:
+            note = row.note_var.get().strip()
             self.rows.remove(row)
             row.frame.destroy()
+            if note:
+                self.ledger.pop(note, None)   # 删号同时清掉它的批次台账
             self._schedule_save()
 
     def _load_defaults(self):
@@ -3234,6 +3544,8 @@ class App(tk.Tk):
         self.rows = []
         self.small_counter = 0
         self.adopted_plan = None   # 重置账号=放弃已采用方案，避免主页面显示旧安排
+        self.ledger = {}           # 重置账号同时清空秒点批次台账
+        self.ledger_settle_date = None
         self.add_row("big", 0, "大号", 0, 0)
         for i in range(3):
             self.add_small()
@@ -3443,12 +3755,6 @@ class App(tk.Tk):
         lines.append("【一】当前各号秒点（界面现值 —— 核对基准）")
         lines.append("-" * W)
         cur = {}
-        exp_info = (plan or {}).get("expiry_info") or {}
-        if plan:
-            py_, pm_ = int(plan["year"]), int(plan["month"])
-            pdays_ = int(plan.get("end_day") or calendar.monthrange(py_, pm_)[1])
-        else:
-            py_ = pm_ = pdays_ = None
         for r in getattr(self, "rows", []):
             try:
                 bal = float(r.bal_var.get() or 0)
@@ -3458,18 +3764,11 @@ class App(tk.Tk):
             cur[note] = bal
             mark = "  ⚠负数" if bal < 0 else ""
             lines.append("  %s%s 点%s" % (_pad(note, 14), _pad("%g" % bal, 10, "right"), mark))
-            # 附到期批次：平台口径「发生时间 → 到期时间(00:00 失效)」，可直接与平台秒点明细对照
-            # 跨月、跨年按真实日历进位（如 2026-11-28 发生 → 2026-12-05 00:00 到期）
-            for b in exp_info.get(note, []):
-                try:
-                    if py_ is None:
-                        continue
-                    lines.append("      ↳ %s点（发生 %s → 到期 %s）" % (
-                        _pad("%g" % float(b[2]), 5),
-                        _date_stamp(py_, pm_, int(b[0]), pdays_),
-                        _expire_stamp(py_, pm_, int(b[1]), pdays_)))
-                except Exception:
-                    continue
+            # 附真实台账批次：与平台【秒点详情】逐批对照（真实记账模式，获得/到期日可信）
+            for b in self._ledger_active(note):
+                lines.append("      ↳ %s点（获得 %s → 到期 %s）" % (
+                    _pad("%g" % float(b.get("remaining", 0)), 5),
+                    b.get("date", "?"), b.get("expire", "?")))
 
         # ---- 二、方案预期 vs 当前（解释为什么对不上） ----
         lines.append("")
@@ -3502,8 +3801,8 @@ class App(tk.Tk):
                     _pad(("%g" % float(sb)) if sb is not None else "—", 12, "right"),
                     _pad(("%g" % float(expect)) if expect is not None else "—", 14, "right"),
                     _pad("%g" % cur.get(note, 0), 10, "right")))
-            lines.append("  说明：软件按「每日增量」推进，你手工改过的余额会作为新基准继续叠加，")
-            lines.append("        所以当前值常与方案模拟值不同；这是正常的，以【一】当前值为准。")
+            lines.append("  说明：真实记账模式下软件不会按方案自动加秒点，收入只在快捷操作/登录")
+            lines.append("        奖励时增加；方案预期仅为当初的模拟值，以【一】当前真实值为准。")
             if curday is None:
                 lines.append("  ⚠ 方案推进标记为「起始前」：当前值就是你填的起始余额，方案当天动作尚未计入。")
         rows = (plan.get("rows") if plan else None) or getattr(self, "last_rows", None)
@@ -3980,6 +4279,8 @@ class App(tk.Tk):
         data["change_log"] = getattr(self, "change_log", [])
         data["works"] = self._collect_works()
         data["manual_batches"] = getattr(self, "manual_batches", [])
+        data["ledger"] = getattr(self, "ledger", {})
+        data["ledger_settle_date"] = getattr(self, "ledger_settle_date", None)
         data["login_settle_date"] = getattr(self, "login_settle_date", None)
         data["login_settle_month"] = getattr(self, "login_settle_month", None)
         data["auto_login"] = bool(self.auto_login_var.get())
@@ -4047,6 +4348,13 @@ class App(tk.Tk):
         self.manual_batches = mb if isinstance(mb, list) else []
         for b in self.manual_batches:
             b.setdefault("revoked", False)
+        # 秒点批次台账（真实记账模式）：旧配置没有台账时按当前余额迁移一次
+        led = data.get("ledger")
+        if isinstance(led, dict) and led:
+            self.ledger = led
+        else:
+            self._migrate_ledger(data)
+        self.ledger_settle_date = data.get("ledger_settle_date")
         # 恢复两个执行状态开关
         self.today_done_var.set(bool(data.get("today_done", False)))
         self.pack_today_var.set(bool(data.get("pack_today", False)))

@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.24.10"
+VERSION = "1.24.11"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1436,6 +1436,7 @@ class App(tk.Tk):
         ap = getattr(self, "adopted_plan", None)
         if ap and not ap.get("text"):
             self._ensure_plan_text(ap)
+        self._void_legacy_small_backend_fees()   # 作废旧版误扣的小号后端费流水（只大号才有后端费）
         self._advance_balances()   # 启动时按方案把当前秒点推进到今天
         self._auto_login_settle(silent=True)   # 每天自动领登录奖励（未满上限的号 +100、已领 +1）
         # 上面两步会改余额（扣后端费/加登录奖励），渲染表格必须在它们之后再来一次，
@@ -2545,6 +2546,8 @@ class App(tk.Tk):
         total = 0.0
         for e in getattr(self, "change_log", []) or []:
             try:
+                if e.get("void"):                    # 旧版误扣、已作废的流水，不算
+                    continue
                 if e.get("source") == "adjust":      # 用户手动改余额，不算今日净变动
                     continue
                 if e.get("direction") == "修正":      # 旧版误扣的一次性修正，不算
@@ -2700,6 +2703,34 @@ class App(tk.Tk):
             self._auto_save()
             self._refresh_today_panel()
         return bool(fixed)
+
+    def _void_legacy_small_backend_fees(self):
+        """存量修正：v1.24.3 及以前对所有账号都扣了后端费，但后端项目只挂在大号名下，
+        小号（只登录/点赞/复制）不该产生后端扣费。把历史误扣的小号「每日后端扣费」流水
+        标记为作废，不再计入今日净变动、账号明细与加减明细。
+
+        不动余额：用户已通过「手动调整余额」自行校准过（再返还会导致重复补偿）。
+        """
+        big_notes = {str(r.note_var.get()).strip() for r in getattr(self, "rows", [])
+                     if getattr(r, "role", "") == "big"}
+        changed = False
+        for e in getattr(self, "change_log", []) or []:
+            try:
+                if e.get("void"):
+                    continue
+                if e.get("direction") != "自动扣除" or e.get("source") != "auto":
+                    continue
+                if "后端扣费" not in str(e.get("reason", "")):
+                    continue
+                if str(e.get("note", "")).strip() in big_notes:
+                    continue   # 大号的后端扣费是真实的，保留
+                e["void"] = True
+                changed = True
+            except Exception:
+                continue
+        if changed:
+            self._auto_save()
+        return changed
 
     def _advance_balances(self):
         """真实记账模式（只扣不加）：把各号余额按「真实台账」推进到今天。
@@ -3200,7 +3231,9 @@ class App(tk.Tk):
             oid = str(e.get("op_id") or "")
             seqmark = "seq%s" % e.get("seq")
             source = str(e.get("source") or "")
-            if source == "undo":
+            if e.get("void"):
+                mark = "（旧版误扣·已作废）"
+            elif source == "undo":
                 mark = " ↩"
             elif oid in undone or seqmark in undone:
                 mark = "（已撤回）"
@@ -4285,7 +4318,8 @@ class App(tk.Tk):
                         ("%g" % float(e.get("before", 0))),
                         ("%g" % float(e.get("after", 0))),
                         e.get("direction", ""), e.get("reason", ""),
-                        "  ⚠负" if float(e.get("after", 0)) < 0 else ""))
+                        "  【旧版误扣·已作废】" if e.get("void") else
+                        ("  ⚠负" if float(e.get("after", 0)) < 0 else "")))
                 except Exception:
                     continue
             lines.append("  （仅显示最近 80 条，共 %d 条存档。）" % len(log))

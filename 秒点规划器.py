@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.24.7"
+VERSION = "1.24.8"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1739,6 +1739,12 @@ class App(tk.Tk):
         self.per_copy_var = tk.StringVar(value="")
         ttk.Label(qhint, textvariable=self.per_copy_var, style="Muted.TLabel",
                   wraplength=300, justify="left").pack(anchor="w", pady=(2, 0))
+        # 当前账号的秒点增减明细（逐笔：时间 / 原因 / 增减点数）
+        self.acct_flow_var = tk.StringVar(value="")
+        self.acct_flow_label = ttk.Label(qhint, textvariable=self.acct_flow_var,
+                                         style="Muted.TLabel", wraplength=300,
+                                         justify="left")
+        self._fit_wrap(self.acct_flow_label).pack(anchor="w", pady=(6, 0))
         self.quick_hint_var = tk.StringVar(value="")
         ttk.Label(qhint, textvariable=self.quick_hint_var, style="Muted.TLabel",
                   wraplength=300, justify="left").pack(anchor="w", pady=(6, 0))
@@ -3031,11 +3037,69 @@ class App(tk.Tk):
         return (smalls[si], works[wi],
                 bool(self._active_manual_entries(kind="copy")))
 
+    def _flow_stamp(self, e):
+        """流水时间戳：补算到过去的记录按业务日显示，否则按记录时间显示。"""
+        biz = str(e.get("biz") or "")
+        ts = str(e.get("ts") or "")
+        if biz and biz != ts[:10]:
+            return biz[5:] if len(biz) >= 10 else biz
+        return self._short_ts(ts)
+
+    def _account_flow_text(self, note):
+        """快捷操作卡片：显示当前账号最近的秒点增减明细（与「查看加减明细」同一份流水）。"""
+        if not hasattr(self, "acct_flow_var"):
+            return
+        if not note:
+            self.acct_flow_var.set("")
+            return
+        r = self._find_row_by_note(note)
+        try:
+            bal = float(r.bal_var.get() or 0) if r is not None else 0.0
+        except ValueError:
+            bal = 0.0
+        today_delta = self._today_real_delta(note)
+        head = "【%s】当前 %g 点 · 今日 %+g 点" % (
+            note, round(bal, 2), round(today_delta, 2))
+        undone = self._undone_op_ids()
+        entries = []
+        for e in reversed(getattr(self, "change_log", []) or []):
+            if e.get("note") != note:
+                continue
+            try:
+                d = float(e.get("delta", 0))
+            except Exception:
+                d = 0.0
+            entries.append((e, d))
+        if not entries:
+            self.acct_flow_var.set(head + "\n  还没有逐笔流水；采用方案跨天或点快捷操作后会记录。")
+            return
+        lines = [head]
+        shown = entries[:6]
+        for e, d in shown:
+            oid = str(e.get("op_id") or "")
+            seqmark = "seq%s" % e.get("seq")
+            source = str(e.get("source") or "")
+            if source == "undo":
+                mark = " ↩"
+            elif oid in undone or seqmark in undone:
+                mark = "（已撤回）"
+            else:
+                mark = ""
+            reason = str(e.get("reason", "") or str(e.get("direction", "")))
+            if len(reason) > 14:
+                reason = reason[:13] + "…"
+            lines.append("  %s  %s  %+g%s" % (
+                self._flow_stamp(e), reason, d, mark))
+        if len(entries) > len(shown):
+            lines.append("  ……共 %d 笔，完整流水点「查看加减明细」" % len(entries))
+        self.acct_flow_var.set("\n".join(lines))
+
     def _refresh_quick_hint(self, msg=None):
         if not hasattr(self, "quick_hint_var"):
             return
         self._refresh_last_copy()
         note = self.quick_note_var.get()
+        self._account_flow_text(note)
         r = self._find_row_by_note(note) if note else None
         is_big = bool(r and r.role == "big")
         liked = bool(note and self._has_today_op(note, "like"))
@@ -3068,23 +3132,19 @@ class App(tk.Tk):
                                     "秒点增减与7天到期自动记录。"
                                     + (("\n" + turn_txt) if turn_txt else ""))
         elif r.role == "big":
-            head = "当前：%s（大号）。可点「发布应用」扣 %d 点上新作品，也可记点赞；" \
-                   "「已复制大号作品」仅小号操作，大号不能点；" % (note, int(DEFAULTS["publish_cost"]))
+            head = "当前：%s（大号）｜「发布应用」扣 %d 点；记点赞、复制收款（收款7天到期）；" \
+                   "「已复制大号作品」仅小号可点。" % (note, int(DEFAULTS["publish_cost"]))
             if liked:
-                head += "今天已记过点赞（如需更正请点撤回）；"
-            head += "大号收到的小号复制款会记在【大号收款批次】并按7天到期。"
+                head += "今天已记过点赞（可撤回）。"
             self.quick_hint_var.set(head + (("\n" + turn_txt) if turn_txt else ""))
         else:
-            head = "当前：%s（小号）。点赞按每次 %d 点记 %d 次；复制按每个作品 %d 点扣，" \
-                   "大号实收 %g 点并按7天到期。" % (
-                       note, int(DEFAULTS["like_gain"]), int(DEFAULTS["like_per_day"]),
-                       int(self.param_vars["work_price"].get() or 0),
-                       int(self.param_vars["work_price"].get() or 0)
-                       * (1 - float(self.param_vars["copy_fee_pct"].get() or 0) / 100.0))
-            head += " 复制按设定轮换：每天 1 笔，小号顺序轮换、作品按顺序循环（4 个用完回到第 1 个），"
-            head += "周日休息不占轮次；今天已被复制的作品不会再出现在列表里。"
+            head = "当前：%s（小号）｜点赞 +%d 点、复制 -%g 点（大号实收 %g 点，7天到期）。" % (
+                note, int(DEFAULTS["like_gain"]) * int(DEFAULTS["like_per_day"]),
+                self._read_param("work_price", DEFAULTS["work_price"]),
+                self._read_param("work_price", DEFAULTS["work_price"])
+                * (1 - self._read_param("copy_fee_pct", DEFAULTS["copy_fee_pct"]) / 100.0))
             if liked or copied:
-                head += " 今天已记过%s（每个号一天只能记一次，如需更正请点撤回）。" % (
+                head += " 今天已记过%s（可撤回）。" % (
                     "、".join(x for x, y in (("点赞", liked), ("复制", copied)) if y))
             self.quick_hint_var.set(head + (("\n" + turn_txt) if turn_txt else ""))
 

@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.24.5"
+VERSION = "1.24.6"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1668,7 +1668,7 @@ class App(tk.Tk):
         duo.pack(fill="x")
         duo.columnconfigure(0, weight=3)
         duo.columnconfigure(1, weight=2)
-        self.today_frame = self._card(duo, "今日执行", "采用方案后每天自动更新")
+        self.today_frame = self._card(duo, "今日执行", "点账号名可切换右侧操作账号")
         self.today_frame.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
         self.today_date_var = tk.StringVar()
         inner = tk.Frame(self.today_frame, bg=C_SURFACE)
@@ -2086,9 +2086,22 @@ class App(tk.Tk):
                 bal = 0.0
             bal_txt = "%g 点" % round(bal, 2)
             bal_color = C_DANGER if bal < -0.004 else C_INK
-            tk.Label(self.today_lines, text=note, bg=C_SURFACE, fg=C_INK,
+            # 账号名可点击：点一下就把右侧「快捷操作」的账号切到这个号，
+            # 不用再去下拉框里找；当前选中的号用蓝色下划线高亮。
+            active = (note == self.quick_note_var.get())
+            acc_lbl = tk.Label(self.today_lines, text=note, bg=C_SURFACE,
+                     fg=C_PRIMARY if active else C_INK,
                      font=(FONT, 10, "bold"), anchor="w",
-                     width=10).grid(row=row, column=0, sticky="w", pady=2)
+                     width=10, cursor="hand2")
+            if active:
+                acc_lbl.configure(underline=0)
+            acc_lbl.grid(row=row, column=0, sticky="w", pady=2)
+            acc_lbl.bind("<Button-1>", lambda e, n=note: self._select_quick_account(n))
+            acc_lbl.bind("<Enter>", lambda e, w=acc_lbl: w.configure(
+                fg=C_PRIMARY, underline=1))
+            acc_lbl.bind("<Leave>", lambda e, w=acc_lbl, n=note: w.configure(
+                fg=C_PRIMARY if n == self.quick_note_var.get() else C_INK,
+                underline=1 if n == self.quick_note_var.get() else -1))
             tk.Label(self.today_lines, text=acts_txt,
                      bg=C_SURFACE, fg=acts_fg, font=(FONT, 10), anchor="w",
                      justify="left").grid(row=row, column=1, sticky="ew",
@@ -2935,6 +2948,23 @@ class App(tk.Tk):
         else:
             self.quick_note_var.set("")
         self._refresh_quick_hint()
+
+    def _select_quick_account(self, note):
+        """点今日执行表里的账号名 → 右侧快捷操作切到这个账号。
+
+        只改「当前操作账号」，不动余额、不记任何流水；切换后同步刷新
+        按钮可用状态、作品列表提示和表格里的高亮。
+        """
+        if not note or not hasattr(self, "quick_combo"):
+            return
+        vals = list(self.quick_combo["values"] or ())
+        if note not in vals:
+            return
+        changed = (self.quick_note_var.get() != note)
+        self.quick_note_var.set(note)
+        self._refresh_work_combo()   # 按钮状态 + 大号/小号规则提示同步
+        if changed:
+            self._refresh_today_panel()   # 重绘表格，高亮新的当前操作账号
 
     def _find_row_by_note(self, note):
         for r in getattr(self, "rows", []):

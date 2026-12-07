@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.24.9"
+VERSION = "1.24.10"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1540,12 +1540,29 @@ class App(tk.Tk):
                 pass
 
     def _fit_wrap(self, label, reserve=6):
-        """让标签的自动换行宽度跟随其实际宽度——窗口再窄文字也完整显示，不被截断。"""
-        def _on_cfg(event, lb=label, res=reserve):
-            w = lb.winfo_width()
-            if w > 40:
-                lb.configure(wraplength=max(80, int(w - res)))
-        label.bind("<Configure>", _on_cfg)
+        """让标签的自动换行宽度跟随「所在容器」的宽度——窗口再窄文字也完整显示。
+
+        不能只用 label 自身宽度：anchor='w' 且未 fill='x' 的标签，其宽度由换行后的
+        内容决定，会陷入「越换行越窄、越窄越换行」的死循环，最后挤成一根窄条。
+        这里以父容器宽度为准，并同时监听父容器的 Configure，容器变宽/变窄都跟着调。
+        """
+        def _apply(lb, res):
+            try:
+                parent = lb.master
+                pw = parent.winfo_width() if parent is not None else 0
+                own = lb.winfo_width()
+                base = max(pw, own)   # 父容器宽度优先；自身若已撑满则相同
+                if base > 40:
+                    lb.configure(wraplength=max(80, int(base - res)))
+            except Exception:
+                pass
+
+        label.bind("<Configure>", lambda e, lb=label, res=reserve: _apply(lb, res))
+        try:
+            label.master.bind("<Configure>",
+                              lambda e, lb=label, res=reserve: _apply(lb, res))
+        except Exception:
+            pass
         return label
 
     def _metric_card(self, parent, col, title, var, color):
@@ -1759,20 +1776,22 @@ class App(tk.Tk):
         qhint.pack(fill="x", padx=16, pady=(0, 10))
         # 上次复制记一笔：哪个号复制了大号哪个作品（跨天保留、撤回后自动回退）
         self.last_copy_var = tk.StringVar(value="")
-        ttk.Label(qhint, textvariable=self.last_copy_var, style="Info.TLabel",
-                  wraplength=300, justify="left").pack(anchor="w")
+        self._fit_wrap(ttk.Label(qhint, textvariable=self.last_copy_var,
+                                 style="Info.TLabel", justify="left")).pack(
+            fill="x", anchor="w")
         self.per_copy_var = tk.StringVar(value="")
-        ttk.Label(qhint, textvariable=self.per_copy_var, style="Muted.TLabel",
-                  wraplength=300, justify="left").pack(anchor="w", pady=(2, 0))
+        self._fit_wrap(ttk.Label(qhint, textvariable=self.per_copy_var,
+                                 style="Muted.TLabel", justify="left")).pack(
+            fill="x", anchor="w", pady=(2, 0))
         # 当前账号的秒点增减明细（逐笔：时间 / 原因 / 增减点数）
         self.acct_flow_var = tk.StringVar(value="")
         self.acct_flow_label = ttk.Label(qhint, textvariable=self.acct_flow_var,
-                                         style="Muted.TLabel", wraplength=300,
-                                         justify="left")
-        self._fit_wrap(self.acct_flow_label).pack(anchor="w", pady=(6, 0))
+                                         style="Muted.TLabel", justify="left")
+        self._fit_wrap(self.acct_flow_label).pack(fill="x", anchor="w", pady=(6, 0))
         self.quick_hint_var = tk.StringVar(value="")
-        ttk.Label(qhint, textvariable=self.quick_hint_var, style="Muted.TLabel",
-                  wraplength=300, justify="left").pack(anchor="w", pady=(6, 0))
+        self._fit_wrap(ttk.Label(qhint, textvariable=self.quick_hint_var,
+                                 style="Muted.TLabel", justify="left")).pack(
+            fill="x", anchor="w", pady=(6, 0))
 
         # 次级操作行
         sub = tk.Frame(tc, bg=C_BG)
@@ -3188,9 +3207,9 @@ class App(tk.Tk):
             else:
                 mark = ""
             reason = str(e.get("reason", "") or str(e.get("direction", "")))
-            if len(reason) > 14:
-                reason = reason[:13] + "…"
-            lines.append("  %s  %s  %+g%s" % (
+            if len(reason) > 12:
+                reason = reason[:11] + "…"
+            lines.append("  %s %s %+g%s" % (
                 self._flow_stamp(e), reason, d, mark))
         if len(entries) > len(shown):
             lines.append("  ……共 %d 笔，完整流水点「查看加减明细」" % len(entries))

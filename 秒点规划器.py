@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.24.2"
+VERSION = "1.24.3"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1396,6 +1396,9 @@ class App(tk.Tk):
             self._ensure_plan_text(ap)
         self._advance_balances()   # 启动时按方案把当前秒点推进到今天
         self._auto_login_settle(silent=True)   # 每天自动领登录奖励（未满上限的号 +100、已领 +1）
+        # 上面两步会改余额（扣后端费/加登录奖励），渲染表格必须在它们之后再来一次，
+        # 否则今日页余额会停留在结算前的旧值（与设置页对不上）
+        self._refresh_today_panel()
         self.after(30000, self._tick_today)
         self.bind("<FocusIn>", lambda e: self._tick_today(check_only=True))
         # 关闭窗口时自动保存，用户无需手动点
@@ -1633,10 +1636,13 @@ class App(tk.Tk):
         # ===== Notebook：今日 / 设置，分离高频与低频 =====
         nb = ttk.Notebook(self)
         nb.pack(fill="both", expand=True, padx=10, pady=10)
+        self.nb = nb
         tab_today = tk.Frame(nb, bg=C_BG)
         tab_setup = tk.Frame(nb, bg=C_BG)
         nb.add(tab_today, text="  今日  ")
         nb.add(tab_setup, text="  设置  ")
+        # 切回「今日」页时重绘：设置页改过的余额/备注能立即同步到今日表格
+        nb.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         self._active_canvas = None
         self.bind_all("<MouseWheel>", self._on_mousewheel)
 
@@ -1962,14 +1968,19 @@ class App(tk.Tk):
 
     # ---- 今日执行面板：按系统日期每天自动更新 ----
     def _tick_today(self, check_only=False):
-        self._refresh_overview()   # 参数/余额手改后回到窗口即可看到最新速览
         key = datetime.date.today().isoformat()
         if key != getattr(self, "_today_key", None):
             self._today_key = key
             self._refresh_date_bar()   # 跨天同步刷新日期栏，避免一直显示昨天
-            self._refresh_today_panel()
             self._advance_balances()   # 跨天自动推进当前秒点
             self._auto_login_settle()  # 跨天自动领登录奖励（+登录奖励、已领天数 +1）
+        self._refresh_overview()   # 参数/余额手改后回到窗口即可看到最新速览
+        # 余额列是静态 Label，定时重绘一次，保证今日页与设置页余额始终一致
+        # （放在结算之后，跨天时也能拿到扣费/领奖后的最新余额）
+        try:
+            self._refresh_today_panel()
+        except Exception:
+            pass
         if not check_only:
             self.after(30000, self._tick_today)
 
@@ -2756,6 +2767,22 @@ class App(tk.Tk):
         self._auto_save()
         try:
             self.save_status_var.set("✓ 已自动保存（下次打开自动恢复）")
+        except Exception:
+            pass
+        # 设置页改了余额/备注/登录天数/参数后，同步重绘「今日」页表格
+        # （余额列是静态 Label，不重绘就会停留在旧值）
+        try:
+            self._refresh_today_panel()
+        except Exception:
+            pass
+
+    def _on_tab_changed(self, event=None):
+        """切回「今日」页时重绘一次，保证显示的是设置页改过的最新余额。"""
+        if not hasattr(self, "today_lines") or not hasattr(self, "nb"):
+            return
+        try:
+            if self.nb.index("current") == 0:   # 0 = 今日页
+                self._refresh_today_panel()
         except Exception:
             pass
 

@@ -1,9 +1,9 @@
 {
-  "version": "1.24.2",
+  "version": "1.24.3",
   "download_url": "https://raw.githubusercontent.com/H-ZHOWEI/miaodian-guihuaqi/main/dist/%E7%A7%92%E7%82%B9%E8%A7%84%E5%88%92%E5%99%A8.exe",
-  "notes": "修复「更新完成后没有自动重启」：拉起新程序改为约 4 秒重试 8 次（新 exe 刚写入易被杀软短暂锁定），始终失败则不退出并弹中文提示手动双击；重启确认弹窗改模态置前。",
-  "sha256": "eea58a84e2342d7f3eef031c0f454363f12a77c6c4bcfe0e946c7ede69eab539",
-  "size": 11044855,
+  "notes": "修复「设置页秒点余额没同步到今日页」：今日页余额列改为四处同步重绘——启动结算后、设置页字段改动后（防抖）、切回今日页时、每 30 秒定时（放在跨天结算之后），两页余额始终一致。",
+  "sha256": "0c19cfe15c82d303683162ecf1b9a1ca41f1469d8ca5948b98f5a1d325c4be19",
+  "size": 11045054,
   "pub_date": "2026-12-05",
   "mandatory": false
 }

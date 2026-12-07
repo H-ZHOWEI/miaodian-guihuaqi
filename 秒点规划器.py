@@ -3555,6 +3555,7 @@ class App(tk.Tk):
         self._refresh_account_combo()
         self._auto_save()
         extra = ("；" + "，".join(tips)) if tips else ""
+        self._refresh_today_panel()   # 撤回改了余额，立即重绘今日页（与快捷操作一致）
         self._refresh_quick_hint("已撤回：%s（原记录保留，明细中可核对反向流水）%s。"
                                  % (str(picked[0].get("reason", ""))[:30], extra))
 

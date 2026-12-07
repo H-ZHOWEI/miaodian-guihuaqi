@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.24.11"
+VERSION = "1.24.12"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -550,8 +550,65 @@ def _init_work_state(p, works=None):
             for i in range(max(1, int(p["work_count"])))]
 
 
+def soon_expire_batches(ledger, notes, today=None, within=3):
+    """从真实台账算「最近 within 天内（含今天）有秒点到期的账号」。
+
+    ledger: {账号备注: [批次, ...]}，批次含 expire / remaining。
+    notes:  账号备注列表（面板顺序），用于聚合后按面板顺序输出。
+    返回 [{note, total, soonest, days_left, batches:[{expire, amount, ...}]}, ...]，
+    只保留最近 within 天内（0 <= 到期天数 < within）仍有效（remaining>0、未流失）
+    的批次；同一号多批合并，按最早到期日排序（今天的排最前）。
+
+    用途：提醒用户「优先用这些号的秒点」，别让快过期的批次白白流失。
+    """
+    today = today or datetime.date.today()
+    out = []
+    for note in (notes or []):
+        if not note:
+            continue
+        picked = []
+        total = 0.0
+        soonest = None
+        for b in (ledger.get(note, []) if ledger else []):
+            try:
+                ed = datetime.date.fromisoformat(b["expire"])
+            except Exception:
+                continue
+            left = (ed - today).days
+            if left < 0 or left >= within:
+                continue
+            amt = float(b.get("remaining", 0) or 0)
+            if amt <= 0.004:
+                continue
+            picked.append({"expire": b["expire"], "amount": round(amt, 2),
+                           "left": left, "src": b.get("src", "")})
+            total += amt
+            if soonest is None or left < soonest:
+                soonest = left
+        if picked and total > 0.004:
+            out.append({"note": note, "total": round(total, 2),
+                        "soonest": soonest, "batches": picked})
+    out.sort(key=lambda x: (x["soonest"], x["note"]))
+    return out
+
+
+def priority_start_note(small_notes, soon, within=3):
+    """挑出「最近 within 天内最早到期」的小号，作为复制轮换的起点。
+
+    只改起点，不改面板轮换顺序、作品轮换、每天 1 笔、周日不占轮次等设定——
+    因此仍是「按设定顺序轮换、不临时换号」。没有快到期小号时返回 None，
+    此时方案回退到「按上次真实操作顺延」的口径。
+    """
+    for s in (soon or []):
+        n = s.get("note")
+        if (n in (small_notes or []) and s.get("soonest") is not None
+                and s["soonest"] < within):
+            return n
+    return None
+
+
 def _copy_schedule(p, start_day, rest_days, notes, work_count,
-                   work_names=None, start_copy=None):
+                   work_names=None, start_copy=None, start_note=None):
     """按用户设定生成复制排期（跨小号共享）。
 
     设定：每天只复制 1 笔；小号按顺序轮换（小号1→小号2→小号3→小号1…）；
@@ -559,6 +616,8 @@ def _copy_schedule(p, start_day, rest_days, notes, work_count,
     **起点跟随上一次真实操作**（start_copy=(账号, 作品)）：从上次的下一个号、
     下一个作品接着排；不再用「总次数」分别对小号数和作品数取模——两者数量
     不同时账号与作品会错开（例如上次是 2号→作品1，下一次却还是 2号→作品3）。
+    **快到期优先**（start_note）：传入最近三天有秒点到期的号时，把账号起点改为
+    这个号（轮换顺序与作品轮换都不变、不临时换号）；缺省则回退到上次操作顺延。
     返回 {日历日: (账号备注, 作品index0基)}。
     某天轮到的号余额不足、或该作品已满 40 次时，这一格按设定作废，
     不会临时换号或换作品，保证「一开始设定的配对」始终不变。
@@ -576,6 +635,9 @@ def _copy_schedule(p, start_day, rest_days, notes, work_count,
             ni = (notes.index(sn) + 1) % len(notes)
         if sw in names:
             wi = (names.index(sw) + 1) % wc
+    # 快到期优先：把账号起点改成这个号；作品起点仍按上次操作顺延，互不影响
+    if start_note and start_note in notes:
+        ni = notes.index(start_note)
     k = 0
     days = int(p["plan_days"])
     for d in range(int(start_day), int(start_day) + days):
@@ -814,7 +876,8 @@ def build_plan(accounts, p, ctx=None, pack_on_start=False, works=None,
     sched = _copy_schedule(p, start_day, rest_days, [a["note"] for a in smalls],
                            len(work_state),
                            work_names=[w["name"] for w in work_state],
-                           start_copy=ctx.get("last_copy"))
+                           start_copy=ctx.get("last_copy"),
+                           start_note=ctx.get("start_note"))
     turns_by_note = {}
     for _d, (_nt, _wi) in sched.items():
         turns_by_note.setdefault(_nt, {})[_d] = _wi
@@ -887,10 +950,24 @@ def build_plan(accounts, p, ctx=None, pack_on_start=False, works=None,
                                   % (note, a,
                                      _date_stamp(ctx["year"], ctx["month"], s, ctx["days_in_month"]),
                                      _expire_stamp(ctx["year"], ctx["month"], e, ctx["days_in_month"])))
+    # 最近三天快到期账号：提醒优先用，并说明方案起点已按此调整
+    soon_ctx = ctx.get("soon_expire") or []
+    if soon_ctx:
+        pri_bits = []
+        for s in soon_ctx:
+            when = ("今天" if s["soonest"] == 0 else
+                    "明天" if s["soonest"] == 1 else "%d天后" % s["soonest"])
+            pri_bits.append("%s %g点（%s到期）" % (s["note"], s["total"], when))
+        sec_overview.append("★ 优先用这些号的秒点（最近3天内到期，没用掉会流失）：" +
+                            "；".join(pri_bits))
+        if ctx.get("start_note"):
+            sec_overview.append("  方案已把「%s」作为复制轮换起点优先消耗；"
+                                "轮换顺序与作品循环不变，仍按设定走、不临时换号。" %
+                                ctx["start_note"])
     if warn_lines:
         sec_overview.append("到期提醒（平台优先消耗快到期的秒点，先到期的先扣）：")
         sec_overview += warn_lines
-    else:
+    elif not soon_ctx:
         sec_overview.append("到期提醒：规划期内没有秒点会到期流失。")
 
     # 已记录的用户手动操作（永久保留，方案首日已跳过重复安排）
@@ -1196,7 +1273,8 @@ def _eval_price(accounts, p, ctx, price, works=None):
     ws = _init_work_state(pp, works)
     sched = _copy_schedule(pp, start_day, rest_days, [a["note"] for a in smalls], len(ws),
                            work_names=[w["name"] for w in ws],
-                           start_copy=ctx.get("last_copy"))
+                           start_copy=ctx.get("last_copy"),
+                           start_note=ctx.get("start_note"))
     turns_by_note = {}
     for _d, (_nt, _wi) in sched.items():
         turns_by_note.setdefault(_nt, {})[_d] = _wi
@@ -1579,7 +1657,7 @@ class App(tk.Tk):
         return card
 
     def _refresh_metrics(self):
-        """4 个指标卡（真实记账口径）：今日净变动 / 7天内到期 / 打包机会 / 风险。"""
+        """4 个指标卡（真实记账口径）：今日净变动 / 3天内到期优先用 / 打包机会 / 风险。"""
         if not hasattr(self, "metric_delta_var"):
             return
         today = datetime.date.today()
@@ -1589,20 +1667,22 @@ class App(tk.Tk):
         delta = self._today_real_delta()
         self.metric_delta_var.set("%+g 点" % round(delta, 2) if abs(delta) > 0.004 else "0 点")
 
-        # 7天内到期：真实批次（剩余>0、未流失），到期没用掉会流失
-        due = 0.0
-        for r in getattr(self, "rows", []):
-            note = r.note_var.get().strip()
-            if not note:
-                continue
-            for b in self._ledger_active(note):
-                try:
-                    ed = datetime.date.fromisoformat(b["expire"])
-                except Exception:
-                    continue
-                if 0 <= (ed - today).days <= 7:
-                    due += float(b.get("remaining", 0) or 0)
-        self.metric_expire_var.set(("%g 点" % round(due, 2)) if due > 0.005 else "无")
+        # 3天内到期：显示「最近三天有秒点要过期的账号」，提醒优先用这些号，别浪费
+        all_notes = [r.note_var.get().strip() or r.role_var.get()
+                     for r in getattr(self, "rows", [])]
+        soon = soon_expire_batches(getattr(self, "ledger", {}), all_notes, today=today, within=3)
+        if soon:
+            head = []
+            for s in soon[:2]:
+                when = ("今晚" if s["soonest"] == 0 else
+                        "明天" if s["soonest"] == 1 else "%d天后" % s["soonest"])
+                head.append("%s %g点(%s)" % (s["note"], s["total"], when))
+            txt = "、".join(head)
+            if len(soon) > 2:
+                txt += " 等%d个" % len(soon)
+            self.metric_expire_var.set(txt)
+        else:
+            self.metric_expire_var.set("3天内无到期")
 
         # 打包机会：有已采用方案时按方案曲线预测可达日；没有方案则按当前余额判断
         big_note = next((r.note_var.get().strip() for r in getattr(self, "rows", [])
@@ -1719,7 +1799,7 @@ class App(tk.Tk):
         self.metric_pack_var = tk.StringVar(value="—")
         self.metric_risk_var = tk.StringVar(value="—")
         self._metric_card(metrics, 0, "今日净变动", self.metric_delta_var, C_PRIMARY)
-        self._metric_card(metrics, 1, "7天内到期", self.metric_expire_var, C_WARN)
+        self._metric_card(metrics, 1, "3天内到期·优先用", self.metric_expire_var, C_WARN)
         self._metric_card(metrics, 2, "打包机会", self.metric_pack_var, C_SUCCESS)
         self._metric_card(metrics, 3, "风险", self.metric_risk_var, C_DANGER)
 
@@ -1955,28 +2035,20 @@ class App(tk.Tk):
         parts.append("今日实际净变动 %+g 点" % round(delta, 2) if abs(delta) > 0.004
                      else "今日实际净变动 0 点")
 
-        # 7 天内到期：从真实批次台账统计（没用掉会流失），按到期日分组
-        due = {}
-        for r in getattr(self, "rows", []):
-            note = r.note_var.get().strip()
-            if not note:
-                continue
-            for b in self._ledger_active(note):
-                try:
-                    edate = datetime.date.fromisoformat(b["expire"])
-                except Exception:
-                    continue
-                left = (edate - today).days
-                if 0 <= left <= 7:
-                    due.setdefault(edate, []).append((note, float(b.get("remaining", 0) or 0)))
-        if due:
-            chunks = []
-            for edate in sorted(due)[:2]:
-                items = "、".join("%s %g点" % (n, a) for n, a in due[edate])
-                chunks.append("%s：%s" % (edate.strftime("%Y-%m-%d"), items))
-            parts.append("⚠ 7天内到期：" + "；".join(chunks) + "（没用掉会流失）")
+        # 3 天内到期：从真实批次台账统计，提醒优先用这些号（没用掉会流失）
+        all_notes = [r.note_var.get().strip() or r.role_var.get()
+                     for r in getattr(self, "rows", [])]
+        soon = soon_expire_batches(getattr(self, "ledger", {}), all_notes,
+                                   today=today, within=3)
+        if soon:
+            bits = []
+            for s in soon:
+                when = ("今天" if s["soonest"] == 0 else
+                        "明天" if s["soonest"] == 1 else "%d天后" % s["soonest"])
+                bits.append("%s %g点(%s)" % (s["note"], s["total"], when))
+            parts.append("★ 优先用这些号（3天内到期）：" + "；".join(bits))
         else:
-            parts.append("7天内无秒点到期")
+            parts.append("3天内无秒点到期")
 
         # 打包参考：当前大号余额 vs 打包线（软件不自动扣，打包后可点快捷操作记一笔）
         big_note = None
@@ -2087,9 +2159,24 @@ class App(tk.Tk):
                       text="方案已到 %d月%d日 结束，请重新生成并采用新方案。" % (pend.month, pend.day),
                       style="Warn.TLabel")).pack(fill="x")
             return
-        # 到期预警（真实台账）：平台优先消耗快到期的秒点，到期没用掉会自然流失
+        # 到期预警（真实台账）：优先用最近三天有秒点到期的号，别让快过期的批次流失
         def _expiry_warnings(day_obj):
             lines = []
+            all_notes = [r.note_var.get().strip() or r.role_var.get()
+                         for r in getattr(self, "rows", [])]
+            soon = soon_expire_batches(getattr(self, "ledger", {}), all_notes,
+                                       today=day_obj, within=3)
+            if not soon:
+                return lines
+            # 醒目总提示：一眼看出该优先用哪些号
+            bits = []
+            for s in soon:
+                when = ("今天" if s["soonest"] == 0 else
+                        "明天" if s["soonest"] == 1 else "%d天后" % s["soonest"])
+                bits.append("%s %g点（%s到期）" % (s["note"], s["total"], when))
+            lines.append("★ 优先用这些号的秒点（3天内到期，没用掉会流失）：" +
+                         "；".join(bits))
+            # 逐笔精确时间：今天/明天到期的具体批次
             for r in getattr(self, "rows", []):
                 note = r.note_var.get().strip()
                 if not note:
@@ -2101,10 +2188,10 @@ class App(tk.Tk):
                         continue
                     rem = float(b.get("remaining", 0) or 0)
                     if edate == day_obj:
-                        lines.append("⚠ %s：%g 点今天到期（%s），没用掉今天就流失！" %
+                        lines.append("  ⚠ %s：%g 点今天到期（%s），没用掉今天就流失！" %
                                      (note, rem, edate.strftime("%Y-%m-%d")))
                     elif edate == day_obj + datetime.timedelta(days=1):
-                        lines.append("⚠ %s：%g 点明天到期（%s），尽快用掉" %
+                        lines.append("  ⚠ %s：%g 点明天到期（%s），尽快用掉" %
                                      (note, rem, edate.strftime("%Y-%m-%d")))
             return lines
 
@@ -3178,6 +3265,8 @@ class App(tk.Tk):
         下一次就是面板里的下一个号 + 下一个作品；不再用「总次数」分别取模——
         小号数和作品数不同时会错开（如上次 2号→作品1，下一次却还显示 2号→作品3）。
         若上次那个号/作品已被删或改名，则从列表第一个重新起算。
+        **快到期优先**：若最近三天有小号秒点要过期，账号起点改为最早到期的号，
+        作品起点仍按上次顺延；轮换顺序本身不变、不临时换号。
         返回 (小号备注, 作品名, 今天是否已复制过) ；没有小号或作品时返回 None。
         """
         smalls, works = self._copy_turn_seq()
@@ -3186,6 +3275,13 @@ class App(tk.Tk):
         last_note, last_work = self._last_copy_pair()
         si = (smalls.index(last_note) + 1) % len(smalls) if last_note in smalls else 0
         wi = (works.index(last_work) + 1) % len(works) if last_work in works else 0
+        # 快到期优先：账号起点换成最早到期的号（作品仍按上次顺延）
+        all_notes = [r.note_var.get().strip() or r.role_var.get()
+                     for r in getattr(self, "rows", [])]
+        soon = soon_expire_batches(getattr(self, "ledger", {}), all_notes, within=3)
+        start = priority_start_note(smalls, soon, within=3)
+        if start in smalls:
+            si = smalls.index(start)
         return (smalls[si], works[wi],
                 bool(self._active_manual_entries(kind="copy")))
 
@@ -4004,6 +4100,13 @@ class App(tk.Tk):
         self.ctx = month_context(today_done=self.today_done_var.get())
         # 复制轮换起点跟着最后一次真实操作走（方案排期与快捷提示同一口径）
         self.ctx["last_copy"] = self._last_copy_pair()
+        # 快到期优先：最近三天有秒点过期的小号提到轮换起点，避免浪费
+        small_notes = [r.note_var.get().strip() or r.role_var.get()
+                       for r in self.rows if r.role == "small"]
+        all_notes = [r.note_var.get().strip() or r.role_var.get() for r in self.rows]
+        soon = soon_expire_batches(self.ledger, all_notes, within=3)
+        self.ctx["start_note"] = priority_start_note(small_notes, soon, within=3)
+        self.ctx["soon_expire"] = soon
         p["plan_days"] = self.ctx["plan_days"]
         return accounts, p
 

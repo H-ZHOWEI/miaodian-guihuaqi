@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.24.6"
+VERSION = "1.24.7"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -525,25 +525,38 @@ def _init_work_state(p, works=None):
             for i in range(max(1, int(p["work_count"])))]
 
 
-def _copy_schedule(p, start_day, rest_days, notes, work_count):
+def _copy_schedule(p, start_day, rest_days, notes, work_count,
+                   work_names=None, start_copy=None):
     """按用户设定生成复制排期（跨小号共享）。
 
     设定：每天只复制 1 笔；小号按顺序轮换（小号1→小号2→小号3→小号1…）；
     作品按顺序循环（作品1→2→3→4→作品1…）；周日休息，不复制、也不占轮次。
+    **起点跟随上一次真实操作**（start_copy=(账号, 作品)）：从上次的下一个号、
+    下一个作品接着排；不再用「总次数」分别对小号数和作品数取模——两者数量
+    不同时账号与作品会错开（例如上次是 2号→作品1，下一次却还是 2号→作品3）。
     返回 {日历日: (账号备注, 作品index0基)}。
     某天轮到的号余额不足、或该作品已满 40 次时，这一格按设定作废，
     不会临时换号或换作品，保证「一开始设定的配对」始终不变。
     """
     notes = [n for n in (notes or []) if n]
     out = {}
-    if not notes or int(work_count) <= 0:
+    wc = int(work_count)
+    if not notes or wc <= 0:
         return out
+    names = list(work_names or ["作品%d" % (i + 1) for i in range(wc)])
+    ni, wi = 0, 0
+    if start_copy:
+        sn, sw = start_copy
+        if sn in notes:
+            ni = (notes.index(sn) + 1) % len(notes)
+        if sw in names:
+            wi = (names.index(sw) + 1) % wc
     k = 0
     days = int(p["plan_days"])
     for d in range(int(start_day), int(start_day) + days):
         if d in (rest_days or set()):
             continue
-        out[d] = (notes[k % len(notes)], k % int(work_count))
+        out[d] = (notes[(ni + k) % len(notes)], (wi + k) % wc)
         k += 1
     return out
 
@@ -774,7 +787,9 @@ def build_plan(accounts, p, ctx=None, pack_on_start=False, works=None,
     # 复制设定（跨号共享）：每天 1 笔，小号顺序轮换、作品 1→2→3→4 循环，周日不占轮次。
     # sched: {日: (账号备注, 作品index0基)}；turns_by_note 供每个小号只挑自己的日子。
     sched = _copy_schedule(p, start_day, rest_days, [a["note"] for a in smalls],
-                           len(work_state))
+                           len(work_state),
+                           work_names=[w["name"] for w in work_state],
+                           start_copy=ctx.get("last_copy"))
     turns_by_note = {}
     for _d, (_nt, _wi) in sched.items():
         turns_by_note.setdefault(_nt, {})[_d] = _wi
@@ -1154,7 +1169,9 @@ def _eval_price(accounts, p, ctx, price, works=None):
     # 与正式方案同一套设定：每天 1 笔、小号顺序轮换、作品循环、周日不占轮次；
     # 作品状态跨号共享（累计次数会真实推进、满 40 次下线），避免每个号各算一遍重复计数。
     ws = _init_work_state(pp, works)
-    sched = _copy_schedule(pp, start_day, rest_days, [a["note"] for a in smalls], len(ws))
+    sched = _copy_schedule(pp, start_day, rest_days, [a["note"] for a in smalls], len(ws),
+                           work_names=[w["name"] for w in ws],
+                           start_copy=ctx.get("last_copy"))
     turns_by_note = {}
     for _d, (_nt, _wi) in sched.items():
         turns_by_note.setdefault(_nt, {})[_d] = _wi
@@ -2983,18 +3000,35 @@ class App(tk.Tk):
             works.append(w.name_var.get().strip() or "作品")
         return smalls, works
 
+    def _last_copy_pair(self):
+        """最后一条有效复制记录的 (账号备注, 作品名)；没记过返回 (None, None)。
+
+        只认手动记的复制，大号收款不算；撤回的记录自动排除。供快捷提示与
+        方案排期共用，保证「下一次轮到谁」跟着最后一次真实操作走。
+        """
+        recs = self._copy_records()
+        if not recs:
+            return (None, None)
+        last = recs[0]
+        return (last.get("note", ""), last.get("work_name", ""))
+
     def _next_copy_turn(self):
         """按用户设定推算「下一次该哪个号复制哪个作品」。
 
         设定：每天 1 笔，小号按面板顺序轮换、作品按面板顺序循环（4 个作品用完回到第 1 个），
-        周日休息、不占轮次。以「已完成的复制次数」为基准推进，保证配对始终按设定走。
+        周日休息、不占轮次。**起点实时跟随上一次真实操作**：上次是某号复制了某作品，
+        下一次就是面板里的下一个号 + 下一个作品；不再用「总次数」分别取模——
+        小号数和作品数不同时会错开（如上次 2号→作品1，下一次却还显示 2号→作品3）。
+        若上次那个号/作品已被删或改名，则从列表第一个重新起算。
         返回 (小号备注, 作品名, 今天是否已复制过) ；没有小号或作品时返回 None。
         """
         smalls, works = self._copy_turn_seq()
         if not smalls or not works:
             return None
-        done = len(self._copy_records())   # 已有多少次有效复制（撤回的不算）
-        return (smalls[done % len(smalls)], works[done % len(works)],
+        last_note, last_work = self._last_copy_pair()
+        si = (smalls.index(last_note) + 1) % len(smalls) if last_note in smalls else 0
+        wi = (works.index(last_work) + 1) % len(works) if last_work in works else 0
+        return (smalls[si], works[wi],
                 bool(self._active_manual_entries(kind="copy")))
 
     def _refresh_quick_hint(self, msg=None):
@@ -3754,6 +3788,8 @@ class App(tk.Tk):
             p[k] = int(val) if val == int(val) else val
         # 日期上下文按「今天是否已操作」实时重建，规划天数忽略配置旧值
         self.ctx = month_context(today_done=self.today_done_var.get())
+        # 复制轮换起点跟着最后一次真实操作走（方案排期与快捷提示同一口径）
+        self.ctx["last_copy"] = self._last_copy_pair()
         p["plan_days"] = self.ctx["plan_days"]
         return accounts, p
 

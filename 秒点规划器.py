@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.24.4"
+VERSION = "1.24.5"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1525,7 +1525,7 @@ class App(tk.Tk):
         today = datetime.date.today()
         plan = getattr(self, "adopted_plan", None)
 
-        # 今日净变动：真实台账流水（手动操作 + 登录奖励 + 自动扣除 + 撤回）
+        # 今日净变动：自动扣除 + 手点快捷操作 + 登录奖励（不含手动改余额/一次性修正）
         delta = self._today_real_delta()
         self.metric_delta_var.set("%+g 点" % round(delta, 2) if abs(delta) > 0.004 else "0 点")
 
@@ -1882,7 +1882,7 @@ class App(tk.Tk):
             except Exception:
                 pass
 
-        # 今日实际净变动（真实流水：手动操作 + 登录奖励 + 自动扣除 + 撤回）
+        # 今日实际净变动（自动扣除 + 手点快捷操作 + 登录奖励，不含手动改余额）
         delta = self._today_real_delta()
         parts.append("今日实际净变动 %+g 点" % round(delta, 2) if abs(delta) > 0.004
                      else "今日实际净变动 0 点")
@@ -2437,11 +2437,20 @@ class App(tk.Tk):
                     "remaining": round(bal, 2), "op_id": "", "src": "migrate"})
 
     def _today_real_delta(self, note=None):
-        """今天实际净变动（真实记账口径）：手动操作 + 登录奖励 + 自动扣除 + 撤回。"""
+        """今日净变动（真实业务口径）：只算三类——
+        ① 自动扣除（到期流失 + 大号后端扣费）；② 手点快捷操作（点赞/复制/收款/打包/发布及其撤回）；
+        ③ 每日登录奖励（每月7次签到）。
+        不算：手动改余额（source=adjust，那只是对账修正，不是当天真实收支）、
+        一次性存量修正（direction=修正），也不算补算到前几天的登录奖励（按 biz 归到对应日）。
+        """
         today = datetime.date.today().isoformat()
         total = 0.0
         for e in getattr(self, "change_log", []) or []:
             try:
+                if e.get("source") == "adjust":      # 用户手动改余额，不算今日净变动
+                    continue
+                if e.get("direction") == "修正":      # 旧版误扣的一次性修正，不算
+                    continue
                 day = str(e.get("biz") or str(e.get("ts", ""))[:10])
                 if day != today:
                     continue
@@ -2532,6 +2541,7 @@ class App(tk.Tk):
                 self._ledger_add(note, bonus, date=d, src="login")
                 entries.append({
                     "ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "biz": d.isoformat(),   # 业务日=补算日，避免补算前几天时算进「今天净变动」
                     "day": d.day, "note": note, "delta": round(bonus, 2),
                     "before": round(cur, 2), "after": newv, "login_delta": 1,
                     "reason": "每日登录+%g（本月第%d/%d天）" % (bonus, lc + 1, cap),

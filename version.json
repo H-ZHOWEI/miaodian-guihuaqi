@@ -1,10 +1,9 @@
 {
-  "version": "1.24.3",
+  "version": "1.24.4",
   "download_url": "https://raw.githubusercontent.com/H-ZHOWEI/miaodian-guihuaqi/main/dist/%E7%A7%92%E7%82%B9%E8%A7%84%E5%88%92%E5%99%A8.exe",
-  "notes": "修复「设置页秒点余额没同步到今日页」：今日页余额列改为四处同步重绘——启动结算后、设置页字段改动后（防抖）、切回今日页时、每 30 秒定时（放在跨天结算之后），两页余额始终一致。",
-  "sha256": "0c19cfe15c82d303683162ecf1b9a1ca41f1469d8ca5948b98f5a1d325c4be19",
-  "size": 11045054,
-  "pub_date": "2026-12-05",
+  "notes": "快捷操作记完即时刷新今日页余额（无需切页）；后端扣费只针对大号、小号不存在负数（到期流失与小号扣减都以 0 为下限），只有大号后端费不够才可能欠费为负；升级时自动修正存量小号负数。",
+  "sha256": "24f82d7e322a190d1e52f5b8ab53703289d8d5f04231c4e6c32c1de93e35eae4",
+  "size": 11046324,
+  "pub_date": "2026-12-07",
   "mandatory": false
 }
-

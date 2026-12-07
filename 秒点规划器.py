@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.24.3"
+VERSION = "1.24.4"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1945,7 +1945,7 @@ class App(tk.Tk):
             if bal < 0:
                 negs.append("%s %g" % (r.note_var.get().strip() or r.role_var.get(), bal))
         if negs:
-            parts.append("⚠ 负余额（后端照扣）：" + "、".join(negs))
+            parts.append("⚠ 负余额（大号后端扣费所致）：" + "、".join(negs))
 
         # 设置页「秒点批次」明细：每个号仍有效的批次（获得日→到期日→剩余）
         lines = []
@@ -2563,18 +2563,49 @@ class App(tk.Tk):
                 pass
         return bool(entries)
 
+    def _fix_small_negatives(self):
+        """存量修正：旧版本误对小号扣了后端费，可能留下负数。
+        小号只登录/点赞/复制，没有后端项目，不会欠费——归零并记一笔修正流水。
+        无条件执行（即使当天已结算过），归零后自然不再重复触发。"""
+        fixed = []
+        today = datetime.date.today()
+        for r in getattr(self, "rows", []):
+            if r.role == "big":
+                continue
+            try:
+                cur = float(r.bal_var.get() or 0)
+            except ValueError:
+                continue
+            if cur < -0.004:
+                note = r.note_var.get().strip()
+                self._set_bal(r, 0.0)
+                fixed.append({
+                    "ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "biz": today.isoformat(), "day": today.day, "note": note,
+                    "delta": round(-cur, 2), "before": round(cur, 2),
+                    "after": 0.0, "login_delta": 0,
+                    "reason": "修正：小号不产生负数（旧版误扣后端费已撤销）",
+                    "direction": "修正", "source": "auto",
+                })
+        if fixed:
+            self._append_change_log(fixed)
+            self._auto_save()
+            self._refresh_today_panel()
+        return bool(fixed)
+
     def _advance_balances(self):
         """真实记账模式（只扣不加）：把各号余额按「真实台账」推进到今天。
 
         软件只会自动扣，绝不会自动加：
         1) 到期流失：过期日已过的批次，剩余点数清零（平台先扣快过期的，剩下没用掉的流失）；
-        2) 每日后端扣费：每号 后端项目数×每项目每天扣（周日也照扣），从最快到期的批次扣起。
+        2) 每日后端扣费：仅大号 后端项目数×每项目每天扣（周日也照扣），从最快到期的批次扣起；小号无后端费。
         收入只来自：快捷操作手动记录 + 每日登录奖励（自动领的那笔也是真实批次）。
         同一天只结算一次（水位 ledger_settle_date）；关软件多天再打开按天补算。
         """
         today = datetime.date.today()
         fee = float(self._read_param("backend_projects", DEFAULTS["backend_projects"])) * \
             float(self._read_param("backend_per_day", DEFAULTS["backend_per_day"]))
+        self._fix_small_negatives()   # 无条件修正存量小号负数（旧版误扣后端费）
 
         last = None
         if getattr(self, "ledger_settle_date", None):
@@ -2622,23 +2653,27 @@ class App(tk.Tk):
                         cur = float(r.bal_var.get() or 0)
                     except ValueError:
                         cur = 0.0
-                    newv = round(cur - loss, 2)
+                    # 到期流失只流失「实际还在账上的秒点」：扣到 0 为止，绝不产生负数。
+                    # 过期是秒点作废，不是欠费；只有大号后端扣费才可能欠费为负。
+                    newv = round(max(0.0, cur - loss), 2)
+                    real_loss = round(cur - newv, 2)
                     self._set_bal(r, newv)
                     entries.append({
                         "ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                         "biz": day_key, "day": d.day, "note": note,
-                        "delta": -round(loss, 2), "before": round(cur, 2),
+                        "delta": -real_loss, "before": round(cur, 2),
                         "after": newv, "login_delta": 0,
                         "reason": "到期流失（%s）" % "、".join(lost_bits[:3])
                         + ("等%d批" % len(lost_bits) if len(lost_bits) > 3 else ""),
                         "direction": "自动扣除", "source": "auto",
                     })
-                    loss_total += loss
-            # 2) 每日后端扣费（周日也照扣；不够扣就记欠费、余额如实变负）
+                    loss_total += real_loss
+            # 2) 每日后端扣费（仅大号：作品挂在大号名下才产生后端费；
+            #    小号只登录/点赞/复制，没有后端项目，不扣、也不可能为负）
             if fee > 0.004:
                 for r in self.rows:
                     note = r.note_var.get().strip()
-                    if not note:
+                    if not note or r.role != "big":
                         continue
                     self._ledger_consume(note, fee, consumer="后端扣费")
                     try:
@@ -3150,11 +3185,16 @@ class App(tk.Tk):
         except ValueError:
             cur = 0.0
         newv = round(cur + delta, 2)
+        # 小号只登录/点赞/复制、没有后端项目，不存在欠费：扣减以 0 为下限。
+        # 只有大号后端扣费才可能为真负数，保持如实显示。
+        if r.role != "big" and newv < 0:
+            newv = 0.0
+        real_delta = round(newv - cur, 2)   # 实际记到账的变动（小号不足时少于名义扣减）
         self._set_bal(r, newv)
         today = datetime.date.today()
         self._append_change_log([{
             "ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "day": today.day, "note": note, "delta": round(delta, 2),
+            "day": today.day, "note": note, "delta": real_delta,
             "before": round(cur, 2), "after": newv, "login_delta": 0,
             "reason": reason, "direction": "快捷操作", "source": "manual",
             "op_id": op_id,
@@ -3164,11 +3204,12 @@ class App(tk.Tk):
         if work_name:
             self.change_log[-1]["work_name"] = work_name
         # 台账：加秒点记新批次；扣秒点从最快到期的批次扣（撤回可精确回补）
-        if delta > 0.004:
-            self._ledger_add(note, delta, op_id=op_id, src="quick")
-        elif delta < -0.004:
+        # 用 real_delta：小号扣减不足时按实际扣的数记账，避免台账多扣
+        if real_delta > 0.004:
+            self._ledger_add(note, real_delta, op_id=op_id, src="quick")
+        elif real_delta < -0.004:
             self.change_log[-1]["consumed"] = self._ledger_consume(
-                note, -delta, consumer=reason)
+                note, -real_delta, consumer=reason)
         if big_gain > 0:
             expire_days = int(self._read_param("expiry_days", DEFAULTS["expiry_days"]))
             self.manual_batches.append({
@@ -3178,6 +3219,8 @@ class App(tk.Tk):
                 "expire": (today + datetime.timedelta(days=expire_days)).isoformat(),
                 "op_id": op_id, "revoked": False,
             })
+        # 记完一笔就立刻重绘今日页：余额列是静态 Label，不重绘就得切页才看到变化
+        self._refresh_today_panel()
         return op_id
 
     def on_publish_app(self):

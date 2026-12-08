@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.24.13"
+VERSION = "1.25.0"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1822,8 +1822,19 @@ class App(tk.Tk):
         duo.pack(fill="x")
         duo.columnconfigure(0, weight=3)
         duo.columnconfigure(1, weight=2)
-        self.today_frame = self._card(duo, "今日执行", "点账号名可切换右侧操作账号")
+        self.today_frame = self._card(duo, "今日执行", "可切换汇总/批次明细；点账号名切操作账号")
         self.today_frame.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
+        # 视图切换：汇总表格 / 每批秒点过期明细（网页式，按账号列出每批点数+到期时间）
+        self.today_view_var = tk.StringVar(value="table")
+        vbar = tk.Frame(self.today_frame, bg=C_SURFACE)
+        vbar.pack(fill="x", padx=16, pady=(0, 4))
+        ttk.Label(vbar, text="显示：", style="Muted.TLabel").pack(side="left")
+        ttk.Radiobutton(vbar, text="汇总表格", value="table",
+                        variable=self.today_view_var,
+                        command=self._on_today_view_change).pack(side="left")
+        ttk.Radiobutton(vbar, text="每批过期明细", value="batch",
+                        variable=self.today_view_var,
+                        command=self._on_today_view_change).pack(side="left", padx=(10, 0))
         self.today_date_var = tk.StringVar()
         inner = tk.Frame(self.today_frame, bg=C_SURFACE)
         inner.pack(fill="x", padx=16, pady=(0, 12))
@@ -2140,14 +2151,131 @@ class App(tk.Tk):
         if not check_only:
             self.after(30000, self._tick_today)
 
+    def _on_today_view_change(self):
+        """切换「汇总表格 / 每批过期明细」：立即重绘并保存选择。"""
+        self._refresh_today_panel()
+        self._schedule_save()
+
+    def _render_batch_view(self, row0=0):
+        """每批秒点过期明细（网页式）：按账号列出每批有效秒点的点数/获得日/到期日/倒计时。
+
+        与「汇总表格」并列的可选视图，数据取自真实台账 _ledger_active；
+        不改动原表格，也不改动任何计算。快过期（3天内）红字提示。
+        """
+        today = datetime.date.today()
+        parent = self.today_lines
+        # 表头：账号 | 点数 | 获得日 | 到期日 | 倒计时
+        for text, col, anch in (("账号", 0, "w"), ("点数", 1, "e"),
+                                ("获得日", 2, "w"), ("到期日", 3, "w"),
+                                ("倒计时", 4, "w")):
+            tk.Label(parent, text=text, bg=C_SURFACE, fg=C_MUTED,
+                     font=(FONT, 9), anchor=anch).grid(
+                row=row0, column=col, sticky="ew", pady=(0, 2), padx=(0, 6))
+        for col, mw in ((0, 92), (1, 60), (2, 78), (3, 78), (4, 72)):
+            parent.columnconfigure(col, minwidth=mw, pad=3)
+        parent.columnconfigure(4, weight=1)
+        row = row0 + 1
+        total_batches = 0
+        for r in getattr(self, "rows", []):
+            note = r.note_var.get().strip() or r.role_var.get()
+            if not note:
+                continue
+            acts = self._ledger_active(note)
+            role = getattr(r, "role", "")
+            # 账号标题行：账号名 + 当前余额 + 角色（大号/小号）
+            tk.Label(parent, text=note + ("（大号）" if role == "big" else ""),
+                     bg=C_SURFACE, fg=C_PRIMARY, font=(FONT, 10, "bold"),
+                     anchor="w").grid(row=row, column=0, columnspan=2,
+                                      sticky="w", pady=(6, 0))
+            try:
+                bal = float(r.bal_var.get() or 0)
+            except ValueError:
+                bal = 0.0
+            bal_txt = "当前 %g 点%s" % (round(bal, 2), "（欠费）" if bal < -0.004 else "")
+            tk.Label(parent, text=bal_txt, bg=C_SURFACE,
+                     fg=C_DANGER if bal < -0.004 else C_MUTED,
+                     font=(FONT, 9), anchor="w").grid(
+                row=row, column=2, columnspan=3, sticky="w", pady=(6, 0))
+            row += 1
+            if not acts:
+                tk.Label(parent, text="  └ 暂无有效批次（余额可能已用掉/过期/为欠费）",
+                         bg=C_SURFACE, fg=C_MUTED, font=(FONT, 9),
+                         anchor="w").grid(row=row, column=0, columnspan=5,
+                                          sticky="w", pady=1)
+                row += 1
+                continue
+            for b in acts:
+                amt = float(b.get("remaining", 0) or 0)
+                try:
+                    d0 = datetime.date.fromisoformat(b["date"])
+                    de = datetime.date.fromisoformat(b["expire"])
+                except Exception:
+                    d0 = de = today
+                left = (de - today).days
+                if left < 0:
+                    cd, cd_color = "已过期", C_MUTED
+                elif left == 0:
+                    cd, cd_color = "今天到期", C_DANGER
+                elif left == 1:
+                    cd, cd_color = "明天到期", C_DANGER
+                elif left <= 3:
+                    cd, cd_color = "%d天后到期" % left, C_WARN
+                else:
+                    cd, cd_color = "%d天后到期" % left, C_MUTED
+                tk.Label(parent, text="  └", bg=C_SURFACE, fg=C_MUTED,
+                         font=(FONT, 9)).grid(row=row, column=0, sticky="w")
+                tk.Label(parent, text="%g 点" % round(amt, 2), bg=C_SURFACE,
+                         fg=C_INK, font=(FONT, 10, "bold"), anchor="e").grid(
+                    row=row, column=1, sticky="ew", pady=1, padx=(0, 6))
+                tk.Label(parent, text=d0.strftime("%Y-%m-%d"), bg=C_SURFACE,
+                         fg=C_MUTED, font=(FONT, 9), anchor="w").grid(
+                    row=row, column=2, sticky="w", pady=1, padx=(0, 6))
+                tk.Label(parent, text=de.strftime("%Y-%m-%d"), bg=C_SURFACE,
+                         fg=C_INK, font=(FONT, 9), anchor="w").grid(
+                    row=row, column=3, sticky="w", pady=1, padx=(0, 6))
+                tk.Label(parent, text=cd, bg=C_SURFACE, fg=cd_color,
+                         font=(FONT, 9, "bold" if left <= 3 else "normal"),
+                         anchor="w").grid(row=row, column=4, sticky="w", pady=1)
+                row += 1
+                total_batches += 1
+        tk.Label(parent, text="共 %d 批有效秒点；平台按每批的到期日分别失效，快到期的优先用掉。"
+                 % total_batches,
+                 bg=C_SURFACE, fg=C_MUTED, font=(FONT, 9), anchor="w",
+                 justify="left").grid(row=row, column=0, columnspan=5,
+                                      sticky="w", pady=(8, 0))
+
     def _refresh_today_panel(self):
         self._refresh_overview()
         if not hasattr(self, "today_lines"):
             return
         for c in list(self.today_lines.winfo_children()):
             c.destroy()
-        plan = getattr(self, "adopted_plan", None)
         now = datetime.date.today()
+        # 「每批过期明细」视图：与是否采用方案无关，随时可看每批秒点与到期时间
+        if getattr(self, "today_view_var", None) is not None \
+                and self.today_view_var.get() == "batch":
+            self.today_date_var.set("今天是 %d年%d月%d日 %s ｜ 每批秒点过期明细" %
+                                    (now.year, now.month, now.day, WEEK_CN[now.weekday()]))
+            all_notes = [r.note_var.get().strip() or r.role_var.get()
+                         for r in getattr(self, "rows", []) if r.note_var.get().strip()]
+            soon = soon_expire_batches(getattr(self, "ledger", {}), all_notes,
+                                       today=now, within=3)
+            rr = 0
+            if soon:
+                bits = []
+                for s in soon:
+                    when = ("今天" if s["soonest"] == 0 else
+                            "明天" if s["soonest"] == 1 else "%d天后" % s["soonest"])
+                    bits.append("%s %g点（%s）" % (s["note"], s["total"], when))
+                self._fit_wrap(tk.Label(self.today_lines,
+                    text="★ 优先用这些号（3天内到期）：" + "；".join(bits),
+                    bg=C_SURFACE, fg=C_DANGER, font=(FONT, 9, "bold"),
+                    anchor="w", justify="left")).grid(
+                    row=rr, column=0, columnspan=5, sticky="ew", pady=(0, 4))
+                rr += 1
+            self._render_batch_view(row0=rr)
+            return
+        plan = getattr(self, "adopted_plan", None)
         if not plan:
             self.today_date_var.set("尚未采用方案")
             self._fit_wrap(ttk.Label(self.today_lines,
@@ -4834,6 +4962,8 @@ class App(tk.Tk):
         data["login_settle_date"] = getattr(self, "login_settle_date", None)
         data["login_settle_month"] = getattr(self, "login_settle_month", None)
         data["auto_login"] = bool(self.auto_login_var.get())
+        data["today_view"] = getattr(self, "today_view_var", None).get() \
+            if getattr(self, "today_view_var", None) is not None else "table"
         try:
             with open(self.config_path(), "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
@@ -4913,6 +5043,9 @@ class App(tk.Tk):
         self.change_log = log if isinstance(log, list) else []
         self._ensure_log_seq()   # 旧记录也编号，撤回时可精确定位
         self._refresh_last_copy()   # 恢复后立即显示「上次复制」（此时操作记录已就绪）
+        # 恢复「今日执行」视图选择（汇总表格 / 每批过期明细）
+        if getattr(self, "today_view_var", None) is not None:
+            self.today_view_var.set(data.get("today_view", "table"))
         # 恢复「每天自动领登录奖励」开关与结算水位
         self.auto_login_var.set(bool(data.get("auto_login", True)))
         self.login_settle_date = data.get("login_settle_date")

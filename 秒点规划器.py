@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.24.12"
+VERSION = "1.24.13"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1644,6 +1644,20 @@ class App(tk.Tk):
             pass
         return label
 
+    def _fit_grid_wrap(self, label, reserve=4):
+        """grid 单元格内的换行：label 用 sticky='ew' 撑满单元格后，
+        自身宽度即列宽（列宽由 grid 分配、并有 minwidth 兜底，不由内容决定），
+        按它设 wraplength 稳定、不会陷入越换越窄的循环。"""
+        def _apply(lb, res):
+            try:
+                w = lb.winfo_width()
+                if w > 60:
+                    lb.configure(wraplength=max(60, int(w - res)))
+            except Exception:
+                pass
+        label.bind("<Configure>", lambda e, lb=label, res=reserve: _apply(lb, res))
+        return label
+
     def _metric_card(self, parent, col, title, var, color):
         card = tk.Frame(parent, bg=C_SURFACE, highlightthickness=1,
                         highlightbackground=C_BORDER)
@@ -1817,7 +1831,9 @@ class App(tk.Tk):
                                  style="Section.TLabel")).pack(fill="x")
         self.today_lines = tk.Frame(inner, bg=C_SURFACE)
         self.today_lines.pack(fill="x", pady=(6, 0))
-        self.today_lines.columnconfigure(1, weight=1)
+        # 列宽：动作列可换行让位，数字列给足最小宽度，避免「240 点」被裁成「0 点」
+        self.today_lines.columnconfigure(1, weight=3)
+        self.today_lines.columnconfigure(3, weight=1)
         self.balance_sync_var = tk.StringVar()
         self._fit_wrap(ttk.Label(inner, textvariable=self.balance_sync_var,
                                  style="Ok.TLabel", justify="left")).pack(fill="x",
@@ -2210,8 +2226,11 @@ class App(tk.Tk):
             tk.Label(self.today_lines, text=text, bg=C_SURFACE, fg=C_MUTED,
                      font=(FONT, 9), anchor=anch).grid(row=row, column=col,
                                                        sticky="ew", pady=(0, 2))
-        self.today_lines.columnconfigure(1, weight=1)
-        self.today_lines.columnconfigure(3, weight=1)
+        # 数字列给足最小宽度：否则长动作文案会把列挤窄，「240 点」被裁成「0 点」
+        self.today_lines.columnconfigure(0, minwidth=92, pad=4)
+        self.today_lines.columnconfigure(1, weight=3, minwidth=150, pad=4)
+        self.today_lines.columnconfigure(2, minwidth=64, pad=4)
+        self.today_lines.columnconfigure(3, weight=1, minwidth=86, pad=4)
         row += 1
         for w in warns:
             tk.Label(self.today_lines, text=w, bg=C_SURFACE, fg=C_DANGER,
@@ -2257,16 +2276,18 @@ class App(tk.Tk):
             acc_lbl.bind("<Leave>", lambda e, w=acc_lbl, n=note: w.configure(
                 fg=C_PRIMARY if n == self.quick_note_var.get() else C_INK,
                 underline=1 if n == self.quick_note_var.get() else -1))
-            tk.Label(self.today_lines, text=acts_txt,
-                     bg=C_SURFACE, fg=acts_fg, font=(FONT, 10), anchor="w",
-                     justify="left").grid(row=row, column=1, sticky="ew",
-                                          padx=(8, 0), pady=2)
+            # 动作列按列宽换行：文案再长也只在该列内折行，不挤占右侧数字列
+            acts_lbl = tk.Label(self.today_lines, text=acts_txt,
+                                bg=C_SURFACE, fg=acts_fg, font=(FONT, 10),
+                                anchor="w", justify="left", wraplength=150)
+            self._fit_grid_wrap(acts_lbl).grid(
+                row=row, column=1, sticky="ew", padx=(8, 0), pady=2)
             tk.Label(self.today_lines, text=delta_txt, bg=C_SURFACE,
                      fg=dcolor, font=(FONT, 10, "bold"), anchor="e").grid(
-                row=row, column=2, sticky="ew", pady=2)
+                row=row, column=2, sticky="ew", padx=(4, 0), pady=2)
             tk.Label(self.today_lines, text=bal_txt, bg=C_SURFACE,
                      fg=bal_color, font=(FONT, 10, "bold"), anchor="e").grid(
-                row=row, column=3, sticky="e", padx=(8, 0), pady=2)
+                row=row, column=3, sticky="e", padx=(10, 0), pady=2)
             row += 1
 
     # ---- 查看当前方案：确保快照里有完整全文（兼容旧方案）----

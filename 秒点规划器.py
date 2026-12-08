@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.25.2"
+VERSION = "1.25.3"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1451,8 +1451,11 @@ class AccountRow:
         self.login_var = tk.StringVar(value=str(login_claimed))
         # 用户手填的「最近一笔即将过期秒点」：点数 + 到期日期时间（默认 23:59）
         self.expire_amount_var = tk.StringVar(value=str(expire_amount or 0))
-        self.expire_at_var = tk.StringVar(
-            value=str(expire_at or (datetime.date.today().isoformat() + " 23:59")))
+        initial_expire = _parse_expire_at(expire_at)
+        if initial_expire is None or initial_expire.date() < datetime.date.today():
+            initial_expire = datetime.datetime.combine(datetime.date.today(), datetime.time(23, 59))
+        self.expire_at_var = tk.StringVar(value=initial_expire.strftime("%Y-%m-%d %H:%M"))
+        self._last_valid_expire_at = self.expire_at_var.get()
         self.on_expire_change = on_expire_change
         self.on_pick_expire_date = on_pick_expire_date
 
@@ -1639,6 +1642,8 @@ class App(tk.Tk):
         st.configure("Ghost.TButton", font=(FONT, 9), padding=(6, 3), background="#FFF1F0",
                      foreground=C_DANGER, bordercolor="#FECACA", relief="flat")
         st.map("Ghost.TButton", background=[("active", "#FFE0DE")])
+        st.map("Ghost.TButton", background=[("disabled", "#F3F4F6")],
+               foreground=[("disabled", "#C0C4CC")])
         st.configure("TEntry", fieldbackground="#FFFFFF", background="#FFFFFF",
                      bordercolor=C_BORDER, foreground=C_INK, padding=(6, 4),
                      font=(FONT, 10), insertcolor=C_INK)
@@ -3232,6 +3237,18 @@ class App(tk.Tk):
             amt = 0.0
         raw_at = str(row.expire_at_var.get() or "").strip()
         exp = _parse_expire_at(raw_at)
+        if exp is not None and exp.date() < datetime.date.today():
+            self._binding_saves = True
+            try:
+                row.expire_at_var.set(getattr(row, "_last_valid_expire_at", "") or
+                                      (datetime.date.today().isoformat() + " 23:59"))
+            finally:
+                self._binding_saves = False
+            try:
+                self.save_status_var.set("⚠ 到期日期不能早于今天，已恢复原日期；请选择今天或以后的日期")
+            except Exception:
+                pass
+            return
         if amt > 0.004 and exp is None:
             try:
                 self.save_status_var.set("⚠ 到期时间格式应为 2026-12-14 23:59，已按今天 23:59 处理")
@@ -3242,14 +3259,19 @@ class App(tk.Tk):
         try:
             row.expire_amount_var.set("%g" % amt)
             if exp is not None:
-                row.expire_at_var.set(exp.strftime("%Y-%m-%d %H:%M"))
+                normalized = exp.strftime("%Y-%m-%d %H:%M")
+                row.expire_at_var.set(normalized)
+                row._last_valid_expire_at = normalized
         finally:
             self._binding_saves = False
         self._rebuild_manual_expire_batches(row)
 
     def _open_expire_calendar(self, row):
         """轻量日期选择器：选日期后自动补 23:59，不依赖第三方日历控件。"""
+        today = datetime.date.today()
         initial = _parse_expire_at(row.expire_at_var.get()) or datetime.datetime.now()
+        if initial.date() < today:
+            initial = datetime.datetime.combine(today, datetime.time(23, 59))
         win = tk.Toplevel(self)
         win.title("选择到期日期")
         win.configure(bg=C_SURFACE)
@@ -3261,9 +3283,10 @@ class App(tk.Tk):
         title = tk.Label(head, text="", bg=C_SURFACE, fg=C_PRIMARY,
                          font=(FONT, 10, "bold"), width=18)
         title.pack(side="left", expand=True)
-        ttk.Button(head, text="‹", width=3, style="Ghost.TButton",
-                   command=lambda: self._shift_expire_month(state, title, grid, -1)
-                   ).pack(side="left")
+        state["prev_button"] = ttk.Button(
+            head, text="‹", width=3, style="Ghost.TButton",
+            command=lambda: self._shift_expire_month(state, title, grid, -1))
+        state["prev_button"].pack(side="left")
         ttk.Button(head, text="›", width=3, style="Ghost.TButton",
                    command=lambda: self._shift_expire_month(state, title, grid, 1)
                    ).pack(side="left")
@@ -3271,7 +3294,10 @@ class App(tk.Tk):
         grid.pack(padx=10, pady=(0, 10))
 
         def pick(day):
-            val = datetime.date(state["y"], state["m"], day).isoformat() + " 23:59"
+            picked = datetime.date(state["y"], state["m"], day)
+            if picked < today:
+                return
+            val = picked.isoformat() + " 23:59"
             row.expire_at_var.set(val)
             win.destroy()
             self._on_manual_expire_edit(row)
@@ -3297,6 +3323,13 @@ class App(tk.Tk):
         for w in grid.winfo_children():
             w.destroy()
         title.configure(text="%d年%d月" % (state["y"], state["m"]))
+        today = datetime.date.today()
+        prev_button = state.get("prev_button")
+        if prev_button is not None:
+            if (state["y"], state["m"]) <= (today.year, today.month):
+                prev_button.state(["disabled"])
+            else:
+                prev_button.state(["!disabled"])
         for i, wd in enumerate(("一", "二", "三", "四", "五", "六", "日")):
             tk.Label(grid, text=wd, bg=C_SURFACE, fg=C_MUTED,
                      font=(FONT, 9), width=3).grid(row=0, column=i, pady=(0, 2))
@@ -3304,9 +3337,12 @@ class App(tk.Tk):
             for ci, day in enumerate(week):
                 if day == 0:
                     continue
-                ttk.Button(grid, text=str(day), width=3, style="Ghost.TButton",
-                           command=lambda d=day: pick(d) if pick else None
-                           ).grid(row=ri, column=ci, padx=1, pady=1)
+                past = datetime.date(state["y"], state["m"], day) < today
+                btn = ttk.Button(grid, text=str(day), width=3, style="Ghost.TButton",
+                                 command=lambda d=day: pick(d) if pick else None)
+                if past:
+                    btn.state(["disabled"])
+                btn.grid(row=ri, column=ci, padx=1, pady=1)
 
     def _bind_row_saves(self, row):
         for var in (row.note_var, row.bal_var, row.login_var,

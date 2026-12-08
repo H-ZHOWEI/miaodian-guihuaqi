@@ -1,9 +1,9 @@
 {
-  "version": "1.25.0",
+  "version": "1.25.1",
   "download_url": "https://raw.githubusercontent.com/H-ZHOWEI/miaodian-guihuaqi/main/dist/%E7%A7%92%E7%82%B9%E8%A7%84%E5%88%92%E5%99%A8.exe",
-  "notes": "新增「每批过期明细」视图：今日执行卡片可切换「汇总表格/每批过期明细」，按账号列出每批秒点的点数/获得日/到期日/倒计时（今天明天红字、3天内橙色），与平台网页一致；选择自动保存，不采用方案也能看，原视图与所有计算不变。",
-  "sha256": "5deb970499cd0ee44e877931c4ee6fc49b390b7babcf39bf240390707d0cd6f4",
-  "size": 11061136,
+  "notes": "修复重新打开软件直接报错退出（bad option -minwidth）：Tkinter 列宽兜底参数改为正确的 minsize，涉及「每批过期明细」与「汇总表格」共 6 处；两种视图恢复正常，余额/台账/方案/更新逻辑不变。",
+  "sha256": "136dc0147368fc0e3df50baac5dd5574ae4d8b871a6c36dbe2d039bcc689c921",
+  "size": 11061489,
   "pub_date": "2026-12-08",
   "mandatory": false
 }

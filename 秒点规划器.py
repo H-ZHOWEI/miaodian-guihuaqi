@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.25.0"
+VERSION = "1.25.1"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1646,7 +1646,7 @@ class App(tk.Tk):
 
     def _fit_grid_wrap(self, label, reserve=4):
         """grid 单元格内的换行：label 用 sticky='ew' 撑满单元格后，
-        自身宽度即列宽（列宽由 grid 分配、并有 minwidth 兜底，不由内容决定），
+        自身宽度即列宽（列宽由 grid 分配、并有 minsize 兜底，不由内容决定），
         按它设 wraplength 稳定、不会陷入越换越窄的循环。"""
         def _apply(lb, res):
             try:
@@ -2172,7 +2172,7 @@ class App(tk.Tk):
                      font=(FONT, 9), anchor=anch).grid(
                 row=row0, column=col, sticky="ew", pady=(0, 2), padx=(0, 6))
         for col, mw in ((0, 92), (1, 60), (2, 78), (3, 78), (4, 72)):
-            parent.columnconfigure(col, minwidth=mw, pad=3)
+            parent.columnconfigure(col, minsize=mw, pad=3)
         parent.columnconfigure(4, weight=1)
         row = row0 + 1
         total_batches = 0
@@ -2355,10 +2355,10 @@ class App(tk.Tk):
                      font=(FONT, 9), anchor=anch).grid(row=row, column=col,
                                                        sticky="ew", pady=(0, 2))
         # 数字列给足最小宽度：否则长动作文案会把列挤窄，「240 点」被裁成「0 点」
-        self.today_lines.columnconfigure(0, minwidth=92, pad=4)
-        self.today_lines.columnconfigure(1, weight=3, minwidth=150, pad=4)
-        self.today_lines.columnconfigure(2, minwidth=64, pad=4)
-        self.today_lines.columnconfigure(3, weight=1, minwidth=86, pad=4)
+        self.today_lines.columnconfigure(0, minsize=92, pad=4)
+        self.today_lines.columnconfigure(1, weight=3, minsize=150, pad=4)
+        self.today_lines.columnconfigure(2, minsize=64, pad=4)
+        self.today_lines.columnconfigure(3, weight=1, minsize=86, pad=4)
         row += 1
         for w in warns:
             tk.Label(self.today_lines, text=w, bg=C_SURFACE, fg=C_DANGER,

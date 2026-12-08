@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.25.4"
+VERSION = "1.25.5"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -3980,8 +3980,12 @@ class App(tk.Tk):
             self._refresh_quick_hint("⚠「已复制大号作品」只有小号能操作；请切换到对应的小号再记录。")
             return
         if self._has_today_op(note, "copy"):
-            self._refresh_quick_hint("⚠ %s 今天已记过复制，一个号一天只能记一次；"
-                                     "如记错了请点「撤回今天的记录」后再重新记录。" % note)
+            messagebox.showwarning(
+                "今天已经复制过",
+                "%s 今天已经记过复制，一个号一天只能记一次。\n\n"
+                "如果记错了，请点「↩ 撤回今天的记录」后再重新记录；\n"
+                "如果只是想看今天复制了什么，可查看下方「上次复制」或「查看加减明细」。"
+                % note, parent=self)
             return
         works = self._collect_works()
         if not works:
@@ -3992,10 +3996,15 @@ class App(tk.Tk):
         # 按设定：每天只复制 1 笔；今天已经复制过（不管哪个号记的）就先别再加一笔
         if copied_today:
             turn = self._next_copy_turn()
-            nxt = ("下次轮到 %s 复制「%s」" % (turn[0], turn[1])) if turn else ""
-            self._refresh_quick_hint(
-                "⚠ 今天已经记过 1 笔复制（%s）；按设定每天只复制 1 笔，明天再继续。%s"
-                % ("、".join(sorted(copied_today)), nxt))
+            nxt = ("\n\n下一次轮到：%s 复制「%s」" % (turn[0], turn[1])) if turn else ""
+            copy_entries = self._active_manual_entries(kind="copy")
+            who = copy_entries[-1].get("note") if copy_entries else ""
+            by = ("（由 %s 记录）" % who) if who else ""
+            messagebox.showwarning(
+                "今天已经复制过",
+                "今天已经记过 1 笔复制：%s%s。\n\n"
+                "按设定每天只复制 1 笔，明天再继续；如记错了，请点「↩ 撤回今天的记录」后再重新记录。%s"
+                % ("、".join(sorted(copied_today)), by, nxt), parent=self)
             return
         avail = [w for w in works if w["copies"] < limit]
         if not avail:

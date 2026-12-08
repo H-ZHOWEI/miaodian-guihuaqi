@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.25.3"
+VERSION = "1.25.4"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -996,10 +996,12 @@ def build_plan(accounts, p, ctx=None, pack_on_start=False, works=None,
     soon_ctx = ctx.get("soon_expire") or []
     if soon_ctx:
         pri_bits = []
+        role_by_note = {a["note"]: a.get("role") for a in accounts}
         for s in soon_ctx:
             when = ("今天" if s["soonest"] == 0 else
                     "明天" if s["soonest"] == 1 else "%d天后" % s["soonest"])
-            pri_bits.append("%s %g点（%s到期）" % (s["note"], s["total"], when))
+            action = "优先打包、升级项目" if role_by_note.get(s["note"]) == "big" else "优先复制"
+            pri_bits.append("%s %g点（%s到期，%s）" % (s["note"], s["total"], when, action))
         sec_overview.append("★ 优先用这些号的秒点（最近3天内到期，没用掉会流失）：" +
                             "；".join(pri_bits))
         if ctx.get("start_note"):
@@ -1732,16 +1734,24 @@ class App(tk.Tk):
         label.bind("<Configure>", lambda e, lb=label, res=reserve: _apply(lb, res))
         return label
 
-    def _metric_card(self, parent, col, title, var, color):
+    def _metric_card(self, parent, col, title, var, color, command=None):
         card = tk.Frame(parent, bg=C_SURFACE, highlightthickness=1,
                         highlightbackground=C_BORDER)
         card.grid(row=0, column=col, sticky="nsew",
                   padx=(0 if col == 0 else 8, 0))
-        tk.Label(card, text=title, bg=C_SURFACE, fg=C_MUTED,
-                 font=(FONT, 9), anchor="w").pack(fill="x", padx=12, pady=(10, 0))
-        tk.Label(card, textvariable=var, bg=C_SURFACE, fg=color,
-                 font=(FONT, 13, "bold"), anchor="w",
-                 wraplength=190, justify="left").pack(fill="x", padx=12, pady=(2, 10))
+        title_label = tk.Label(card, text=title, bg=C_SURFACE, fg=C_MUTED,
+                               font=(FONT, 9), anchor="w")
+        title_label.pack(fill="x", padx=12, pady=(10, 0))
+        value_label = tk.Label(card, textvariable=var, bg=C_SURFACE, fg=color,
+                               font=(FONT, 11, "bold"), anchor="w",
+                               wraplength=190, justify="left")
+        value_label.pack(fill="x", padx=12, pady=(2, 10))
+        if command is not None:
+            for widget in (card, title_label, value_label):
+                widget.bind("<Button-1>", lambda e: command())
+            card.configure(cursor="hand2")
+            title_label.configure(cursor="hand2")
+            value_label.configure(cursor="hand2")
         return card
 
     def _refresh_metrics(self):
@@ -1759,16 +1769,17 @@ class App(tk.Tk):
         all_notes = [r.note_var.get().strip() or r.role_var.get()
                      for r in getattr(self, "rows", [])]
         soon = soon_expire_batches(getattr(self, "ledger", {}), all_notes, today=today, within=3)
+        self._metric_soon = soon
         if soon:
-            head = []
-            for s in soon[:2]:
+            role_by_note = {r.note_var.get().strip() or r.role_var.get(): r.role
+                            for r in getattr(self, "rows", [])}
+            lines = []
+            for s in soon:
                 when = ("今晚" if s["soonest"] == 0 else
                         "明天" if s["soonest"] == 1 else "%d天后" % s["soonest"])
-                head.append("%s %g点(%s)" % (s["note"], s["total"], when))
-            txt = "、".join(head)
-            if len(soon) > 2:
-                txt += " 等%d个" % len(soon)
-            self.metric_expire_var.set(txt)
+                action = "大号：优先打包、升级项目" if role_by_note.get(s["note"]) == "big" else "小号：优先复制"
+                lines.append("%s %g点(%s)\n%s" % (s["note"], s["total"], when, action))
+            self.metric_expire_var.set("\n".join(lines) + "\n点卡片切换优先账号")
         else:
             self.metric_expire_var.set("3天内无到期")
 
@@ -1817,6 +1828,25 @@ class App(tk.Tk):
         # 风险：负余额
         negs = self._negative_notes() if hasattr(self, "_negative_notes") else []
         self.metric_risk_var.set(("⚠ %d 个号负余额" % len(negs)) if negs else "正常")
+
+    def _select_next_priority_account(self):
+        """点快到期卡片：按到期先后切到下一个优先账号，并给出对应操作提醒。"""
+        soon = list(getattr(self, "_metric_soon", []) or [])
+        if not soon:
+            return
+        current = self.quick_note_var.get()
+        notes = [s["note"] for s in soon]
+        idx = notes.index(current) + 1 if current in notes else 0
+        idx %= len(notes)
+        note = notes[idx]
+        row = self._find_row_by_note(note)
+        self._select_quick_account(note)
+        if row is not None and row.role == "big":
+            msg = "优先提醒：%s 有秒点即将到期（大号），请优先打包、升级项目。" % note
+        else:
+            msg = "优先提醒：%s 有秒点即将到期（小号），请优先复制消耗。" % note
+        self._refresh_quick_hint(msg)
+        self.nb.select(0)
 
     def _build_ui(self):
         # ===== 顶部导航 =====
@@ -1887,7 +1917,8 @@ class App(tk.Tk):
         self.metric_pack_var = tk.StringVar(value="—")
         self.metric_risk_var = tk.StringVar(value="—")
         self._metric_card(metrics, 0, "今日净变动", self.metric_delta_var, C_PRIMARY)
-        self._metric_card(metrics, 1, "3天内到期·优先用", self.metric_expire_var, C_WARN)
+        self._metric_card(metrics, 1, "3天内到期·优先用", self.metric_expire_var, C_WARN,
+                          command=self._select_next_priority_account)
         self._metric_card(metrics, 2, "打包机会", self.metric_pack_var, C_SUCCESS)
         self._metric_card(metrics, 3, "风险", self.metric_risk_var, C_DANGER)
 
@@ -3596,6 +3627,13 @@ class App(tk.Tk):
         self._account_flow_text(note)
         r = self._find_row_by_note(note) if note else None
         is_big = bool(r and r.role == "big")
+        priority_txt = ""
+        if note:
+            soon = soon_expire_batches(getattr(self, "ledger", {}), [note], within=3)
+            if soon:
+                priority_txt = ("★ 优先提醒：%s 有秒点即将到期（大号），请优先打包、升级项目。" % note
+                                if is_big else
+                                "★ 优先提醒：%s 有秒点即将到期（小号），请优先复制消耗。" % note)
         liked = bool(note and self._has_today_op(note, "like"))
         copied = bool(note and self._has_today_op(note, "copy"))
         can_undo = bool(note and self._active_manual_entries(note=note))
@@ -3628,6 +3666,8 @@ class App(tk.Tk):
         elif r.role == "big":
             head = "当前：%s（大号）｜「发布应用」扣 %d 点；记点赞、复制收款（收款7天到期）；" \
                    "「已复制大号作品」仅小号可点。" % (note, int(DEFAULTS["publish_cost"]))
+            if priority_txt:
+                head = priority_txt + "\n" + head
             if liked:
                 head += "今天已记过点赞（可撤回）。"
             self.quick_hint_var.set(head + (("\n" + turn_txt) if turn_txt else ""))
@@ -3637,6 +3677,8 @@ class App(tk.Tk):
                 self._read_param("work_price", DEFAULTS["work_price"]),
                 self._read_param("work_price", DEFAULTS["work_price"])
                 * (1 - self._read_param("copy_fee_pct", DEFAULTS["copy_fee_pct"]) / 100.0))
+            if priority_txt:
+                head = priority_txt + "\n" + head
             if liked or copied:
                 head += " 今天已记过%s（可撤回）。" % (
                     "、".join(x for x, y in (("点赞", liked), ("复制", copied)) if y))

@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.24.14"
+VERSION = "1.25.2"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -481,8 +481,34 @@ def _date_stamp(year, month, day, days_in_month=None):
 
 
 def _expire_stamp(year, month, day, days_in_month=None):
-    """平台口径的到期时间戳：到期日当天 00:00 失效（截图：发生 11-27 → 到期 12-04 00:00）。"""
-    return _date_stamp(year, month, day, days_in_month) + " 00:00"
+    """平台口径的到期时间戳：到期日当天 23:59 失效（平台明细：xx/xx 23:59 到期）。"""
+    return _date_stamp(year, month, day, days_in_month) + " 23:59"
+
+
+def _parse_expire_at(value, default_time="23:59"):
+    """解析用户手填的到期时间；兼容 YYYY-MM-DD、YYYY-MM-DD HH:MM 和旧版纯日期。
+
+    返回 datetime；无效返回 None。用户没填时间时默认当天 23:59。
+    """
+    s = str(value or "").strip()
+    if not s:
+        return None
+    try:
+        if len(s) >= 16:
+            return datetime.datetime.strptime(s[:16], "%Y-%m-%d %H:%M")
+        return datetime.datetime.combine(
+            datetime.date.fromisoformat(s[:10]),
+            datetime.time(int(default_time[:2]), int(default_time[3:5])))
+    except Exception:
+        return None
+
+
+def _expire_date(value):
+    """从批次 expire 字段取日期部分，兼容旧版「只有日期」与新版「日期 23:59」。"""
+    try:
+        return datetime.date.fromisoformat(str(value)[:10])
+    except Exception:
+        return None
 
 
 def _daily_gain(p):
@@ -498,22 +524,39 @@ def _daily_gain(p):
         return float(DEFAULTS["login_bonus"]) + float(DEFAULTS["like_gain"]) * float(DEFAULTS["like_per_day"])
 
 
-def _initial_queue(ac, p, start_day):
+def _initial_queue(ac, p, start_day, ctx=None):
     """构造账号初始秒点队列。
 
     普通情况：当前余额整批视为「起始日获得」，有效期后过期。
-    勾选「今晚12点有过期的秒点」（ac['expire_today']=True）：
-      按平台真实机制——每晚过期的是「七天前那批」（签到+点赞获得）。
-      每晚只过期一批，批大小 = 每日获得量 _daily_gain(p)（默认120点）：
-        今晚过期 = 七天前获得的那批；明晚过期 = 六天前获得的；依此类推。
-      当前余额从最早一批开始按这个大小逐份回填，最后一份为零头；
-      余额超过有效期窗口时，多余部分并入最近一批（最晚过期），不堆到今晚。
+    用户在设置页手填「即将过期秒点数 + 到期时间」时：
+      把这笔秒点单独作为一批，队列获得日 = 到期日 - 有效期，使它在所选那天
+      23:59 到期；剩余余额仍按今天获得、有效期后过期。跨月/跨年按真实日历换算。
+    旧配置若只有 expire_today=True（没有手填字段），保留旧口径兜底：
+      今晚过期 = 七天前那批，批大小=每日获得量，每晚一批。
     负余额不走队列（记为欠费 debt），保持原逻辑。
     """
     bal = float(ac.get("balance", 0))
     if bal <= 0:
         return []
     expiry = max(1, int(p.get("expiry_days", 7)))
+    try:
+        manual_amt = max(0.0, float(ac.get("expire_amount", 0) or 0))
+    except Exception:
+        manual_amt = 0.0
+    manual_exp = _parse_expire_at(ac.get("expire_at"))
+    if manual_amt > 0.004 and manual_exp is not None and ctx:
+        try:
+            start_date = datetime.date(int(ctx["year"]), int(ctx["month"]), int(start_day))
+            delta = (manual_exp.date() - start_date).days
+            qday = int(start_day) + delta - expiry
+            first = round(min(manual_amt, bal), 6)
+            left = round(bal - first, 6)
+            out = [(qday, first)]
+            if left > 0.004:
+                out.append((int(start_day), left))
+            return out
+        except Exception:
+            pass
     if ac.get("expire_today"):
         gain = _daily_gain(p)
         out = []
@@ -570,9 +613,8 @@ def soon_expire_batches(ledger, notes, today=None, within=3):
         total = 0.0
         soonest = None
         for b in (ledger.get(note, []) if ledger else []):
-            try:
-                ed = datetime.date.fromisoformat(b["expire"])
-            except Exception:
+            ed = _expire_date(b.get("expire"))
+            if ed is None:
                 continue
             left = (ed - today).days
             if left < 0 or left >= within:
@@ -649,7 +691,7 @@ def _copy_schedule(p, start_day, rest_days, notes, work_count,
 
 
 def simulate_small(ac, p, start_day=1, rest_days=None, cal=None, work_state=None,
-                   today_ops=None, copy_turns=None):
+                   today_ops=None, copy_turns=None, ctx=None):
     """模拟一个小号。返回 (copies, daily_events, author_income, end_balance, login_used, queue)
     start_day: 方案起始的真实日历日（今天几号），所有 day 均为日历日。
     rest_days: 周日集合，这些天零收入（不点赞、不登录、不复制），但秒点照常过期。
@@ -671,7 +713,7 @@ def simulate_small(ac, p, start_day=1, rest_days=None, cal=None, work_state=None
     login_granted = 0  # 方案窗口内实际领到的登录奖励次数
     # 负余额=欠费：如实记为债务，后续收益须先偿还，不能用「从0开始」抹掉
     debt = max(0.0, -float(ac.get("balance", 0)))
-    queue = _initial_queue(ac, p, start_day)  # 勾选今晚过期则余额均分7份、每天过期一份
+    queue = _initial_queue(ac, p, start_day, ctx)  # 手填即将到期批次 / 旧版勾选兜底
     copies = []       # (day, work_index_1based)
     events = []       # 每日事件 list of (day, action, amount, balance)
     work_count = max(1, p["work_count"])
@@ -751,7 +793,7 @@ def simulate_small(ac, p, start_day=1, rest_days=None, cal=None, work_state=None
 
 
 def simulate_big(ac, p, income_by_day, start_day=1, rest_days=None, pack_on_start=False,
-                 cal=None, today_ops=None):
+                 cal=None, today_ops=None, ctx=None):
     """模拟大号。income_by_day: dict day(日历日)->小号转账金额。
     rest_days: 周日集合，这些天零收入，但后端照常扣费。
     pack_on_start: 用户勾选「起始日打包」→ 仅在起始日打包一次并扣点；平时不自动打包。
@@ -766,7 +808,7 @@ def simulate_big(ac, p, income_by_day, start_day=1, rest_days=None, pack_on_star
     login_granted = 0  # 方案窗口内实际领到的登录奖励次数
     # 负余额=欠费：后端照扣造成的欠费如实保留，收款先还债
     debt = max(0.0, -float(ac.get("balance", 0)))
-    queue = _initial_queue(ac, p, start_day)  # 勾选今晚过期则余额均分7份、每天过期一份
+    queue = _initial_queue(ac, p, start_day, ctx)  # 手填即将到期批次 / 旧版勾选兜底
     packs = []
     events = []
     packable_days = []
@@ -887,7 +929,7 @@ def build_plan(accounts, p, ctx=None, pack_on_start=False, works=None,
         copies, ev, author_income, endbal, login_used, q = simulate_small(
             ac, p, start_day, rest_days, cal=cal, work_state=work_state,
             today_ops=today_ops.get(ac["note"], {}),
-            copy_turns=turns_by_note.get(ac["note"], {}))
+            copy_turns=turns_by_note.get(ac["note"], {}), ctx=ctx)
         small_results.append((ac, copies, ev, author_income, endbal, login_used, q))
         per = p["work_price"] * (1 - p["copy_fee_pct"] / 100.0)
         for d, wi in copies:
@@ -895,7 +937,7 @@ def build_plan(accounts, p, ctx=None, pack_on_start=False, works=None,
 
     packs, bev, bend, big_login_used, packable_days, bqueue = simulate_big(
         big, p, income_by_day, start_day, rest_days, pack_on_start, cal=cal,
-        today_ops=today_ops.get(big["note"], {}))
+        today_ops=today_ops.get(big["note"], {}), ctx=ctx)
 
     # ---- 到期预警：平台优先消耗「即将到期」的秒点；到期没用掉的批次会自然流失 ----
     # 每个批次记录 (获得日, 过期日=获得日+有效期, 剩余点)。当前余额近似按「起始日获得」
@@ -995,7 +1037,9 @@ def build_plan(accounts, p, ctx=None, pack_on_start=False, works=None,
         mb_by_exp = {}
         for b in manual_batches:
             try:
-                exp = datetime.date.fromisoformat(b["expire"])
+                exp = _expire_date(b["expire"])
+                if exp is None:
+                    continue
                 if exp >= today_date:
                     mb_by_exp.setdefault(exp, []).append((b.get("name", "作品"), float(b["amount"])))
             except Exception:
@@ -1005,7 +1049,7 @@ def build_plan(accounts, p, ctx=None, pack_on_start=False, works=None,
             for exp in sorted(mb_by_exp)[:4]:
                 items = mb_by_exp[exp]
                 total = round(sum(a for _, a in items), 2)
-                sec_overview.append("  ⚠ %s 00:00：共 %g 点（%s）" %
+                sec_overview.append("  ⚠ %s 23:59：共 %g 点（%s）" %
                                     (exp.strftime("%Y-%m-%d"), total,
                                      "、".join("%s%g" % (n, a) for n, a in items[:3])))
 
@@ -1183,7 +1227,7 @@ def build_plan(accounts, p, ctx=None, pack_on_start=False, works=None,
     sec_big.append("说明：方案按真实日历日排布（%d月%d日～%d日）；当前余额按起始日可用计入并从起始日起算有效期；" %
                    (ctx["month"], ctx["start_day"], ctx["days_in_month"]))
     sec_big.append("      平台优先消耗快到期的秒点（先发生的先扣），到期没用掉会自然流失；到期时间按平台口径")
-    sec_big.append("      「发生日+%d天 = 到期日当天 00:00 失效」显示。当前余额以起始日发生近似，真实时间以平台明细为准。" % p["expiry_days"])
+    sec_big.append("      「发生日+%d天 = 到期日当天 23:59 失效」显示。当前余额以起始日发生近似，真实时间以平台明细为准。" % p["expiry_days"])
     sec_big.append("      余额请填「调整好作品之后」的实际数（调整消耗的秒点已含在内，软件不再另扣）。")
     sec_big.append("      打包平时不自动做；要打包就在界面勾选，生成时只扣那一次。改了余额记得重新生成。")
 
@@ -1281,7 +1325,7 @@ def _eval_price(accounts, p, ctx, price, works=None):
     for ac in smalls:
         cp, ev, ai, _eb, _lu, _q = simulate_small(
             ac, pp, start_day, rest_days, cal=cal, work_state=ws,
-            copy_turns=turns_by_note.get(ac["note"], {}))
+            copy_turns=turns_by_note.get(ac["note"], {}), ctx=ctx)
         copies += len(cp)
         income += ai
         for _d, act, amt, _bal in ev:
@@ -1395,7 +1439,8 @@ def _center_window(win, parent=None, width=None, height=None):
 
 class AccountRow:
     def __init__(self, parent, role, idx, note="", balance=0, login_claimed=0,
-                 on_delete=None, expire_today=False):
+                 on_delete=None, expire_amount=0, expire_at="",
+                 on_expire_change=None, on_pick_expire_date=None):
         self.role = role
         self.frame = tk.Frame(parent, bg=C_SURFACE, highlightthickness=1,
                               highlightbackground=C_BORDER)
@@ -1404,7 +1449,12 @@ class AccountRow:
         self.bal_var = tk.StringVar(value=str(balance))
         self.bal_last = float(balance or 0)   # 台账比对的余额基准（手动改余额时算差额用）
         self.login_var = tk.StringVar(value=str(login_claimed))
-        self.expire_today_var = tk.BooleanVar(value=bool(expire_today))
+        # 用户手填的「最近一笔即将过期秒点」：点数 + 到期日期时间（默认 23:59）
+        self.expire_amount_var = tk.StringVar(value=str(expire_amount or 0))
+        self.expire_at_var = tk.StringVar(
+            value=str(expire_at or (datetime.date.today().isoformat() + " 23:59")))
+        self.on_expire_change = on_expire_change
+        self.on_pick_expire_date = on_pick_expire_date
 
         badge_bg, badge_fg = (("#EEF2FF", "#4338CA") if role == "big"
                               else ("#EFF6FF", "#1D4ED8"))
@@ -1427,19 +1477,38 @@ class AccountRow:
         if role == "small":
             ttk.Button(self.frame, text="删除", width=6, style="Ghost.TButton",
                        command=on_delete).grid(row=0, column=7, padx=(12, 10))
-        # 勾选：今晚12点有七天前获得的那批（签到/点赞）过期，按每日获得量推算每晚过期一批
-        tk.Checkbutton(self.frame, text="今晚12点有过期的秒点（七天前签到/点赞那批，每晚过期一份≈每日获得量）",
-                       variable=self.expire_today_var, bg=C_SURFACE, fg=C_MUTED,
-                       activebackground=C_SURFACE, selectcolor="#FFFFFF",
-                       font=(FONT, 9), anchor="w", justify="left").grid(
-            row=1, column=0, columnspan=8, padx=(10, 8), pady=(0, 4), sticky="w")
+        # 手动过期输入：独立子框，不撑乱第一行的列宽
+        exp_frame = tk.Frame(self.frame, bg=C_SURFACE)
+        exp_frame.grid(row=1, column=0, columnspan=8, padx=(10, 8), pady=(0, 4), sticky="w")
+        tk.Label(exp_frame, text="即将过期秒点", bg=C_SURFACE, fg=C_MUTED,
+                 font=(FONT, 9)).pack(side="left")
+        self.expire_amount_entry = ttk.Entry(exp_frame, textvariable=self.expire_amount_var, width=8)
+        self.expire_amount_entry.pack(side="left", padx=(4, 12))
+        tk.Label(exp_frame, text="到期时间（默认 23:59）", bg=C_SURFACE, fg=C_MUTED,
+                 font=(FONT, 9)).pack(side="left")
+        self.expire_at_entry = ttk.Entry(exp_frame, textvariable=self.expire_at_var, width=19)
+        self.expire_at_entry.pack(side="left", padx=(4, 0))
+        ttk.Button(exp_frame, text="选日期", width=7,
+                   command=lambda rr=self: (rr.on_pick_expire_date(rr)
+                                             if rr.on_pick_expire_date else None)
+                   ).pack(side="left", padx=(6, 0))
+        tk.Label(exp_frame, text="例：2026-12-14 23:59", bg=C_SURFACE, fg=C_MUTED,
+                 font=(FONT, 8)).pack(side="left", padx=(8, 0))
 
     def to_dict(self):
         bal = float(self.bal_var.get() or 0)
         lc = int(self.login_var.get() or 0)
+        try:
+            amt = max(0.0, float(self.expire_amount_var.get() or 0))
+        except Exception:
+            amt = 0.0
+        at = str(self.expire_at_var.get() or "").strip()
+        if amt > 0.004 and not at:
+            at = datetime.date.today().isoformat() + " 23:59"
         return {"role": self.role, "note": self.note_var.get().strip() or self.role_var.get(),
                 "balance": bal, "login_claimed": lc,
-                "expire_today": bool(self.expire_today_var.get())}
+                "expire_amount": round(amt, 2), "expire_at": at,
+                "expire_today": amt > 0.004}  # 兼容旧版本读取
 
 
 class WorkRow:
@@ -2198,9 +2267,8 @@ class App(tk.Tk):
                 if not note:
                     continue
                 for b in self._ledger_active(note):
-                    try:
-                        edate = datetime.date.fromisoformat(b["expire"])
-                    except Exception:
+                    edate = _expire_date(b.get("expire"))
+                    if edate is None:
                         continue
                     rem = float(b.get("remaining", 0) or 0)
                     if edate == day_obj:
@@ -2307,13 +2375,21 @@ class App(tk.Tk):
             start_bal = plan.get("start_bal", {})
             start_login = plan.get("start_login", {})
             start_exp = plan.get("expire_today", {})
+            start_exp_amt = plan.get("expire_amount", {})
+            start_exp_at = plan.get("expire_at", {})
             restored = []
             for a in accounts:
                 if a["note"] in start_bal:
                     b = dict(a)
                     b["balance"] = start_bal[a["note"]]
                     b["login_claimed"] = int(start_login.get(a["note"], 0))
-                    b["expire_today"] = bool(start_exp.get(a["note"], False))
+                    try:
+                        amt = float(start_exp_amt.get(a["note"], a.get("expire_amount", 0)) or 0)
+                    except Exception:
+                        amt = 0.0
+                    b["expire_amount"] = amt
+                    b["expire_at"] = start_exp_at.get(a["note"], a.get("expire_at", ""))
+                    b["expire_today"] = (amt > 0.004) or bool(start_exp.get(a["note"], False))
                     restored.append(b)
             py, pm = int(plan["year"]), int(plan["month"])
             ps, pe = int(plan["start_day"]), int(plan["end_day"])
@@ -2593,8 +2669,10 @@ class App(tk.Tk):
                     continue
                 try:
                     amt = float(b["amount"])
-                    exp = datetime.date.fromisoformat(b["expire"])
                 except Exception:
+                    continue
+                exp = _expire_date(b.get("expire"))
+                if exp is None:
                     continue
                 if amt <= 0.004 or exp < today:
                     continue
@@ -2615,9 +2693,30 @@ class App(tk.Tk):
                 bal -= mb_total   # 收款批次已单独建账，期初剔除避免重复
             if not note or bal <= 0.004:
                 continue
-            if a.get("expire_today"):
-                # 真实机制：每晚过期「七天前那批」（签到+点赞），批大小=每日获得量，
-                # 不是把当前余额均分7份。今晚过期的那批获得日=today-ed，其余往前排。
+            try:
+                manual_amt = max(0.0, float(a.get("expire_amount", 0) or 0))
+            except Exception:
+                manual_amt = 0.0
+            manual_exp = _parse_expire_at(a.get("expire_at"))
+            if manual_amt > 0.004 and manual_exp is not None:
+                # 用户手动指定「最近一笔即将过期」：单独建一批，其余按今天获得推算。
+                amt = round(min(manual_amt, bal), 2)
+                self.ledger.setdefault(note, []).append({
+                    "id": "b%012x" % time.time_ns(),
+                    "date": (manual_exp.date() - datetime.timedelta(days=ed)).isoformat(),
+                    "amount": amt, "expire": manual_exp.strftime("%Y-%m-%d %H:%M"),
+                    "remaining": amt, "op_id": "", "src": "migrate"})
+                left = round(bal - amt, 2)
+                if left > 0.004:
+                    rest_expire = max(today + datetime.timedelta(days=ed),
+                                      manual_exp.date() + datetime.timedelta(days=1))
+                    self.ledger.setdefault(note, []).append({
+                        "id": "b%012x" % (time.time_ns() + 1),
+                        "date": today.isoformat(), "amount": left,
+                        "expire": rest_expire.isoformat() + " 23:59",
+                        "remaining": left, "op_id": "", "src": "migrate"})
+            elif a.get("expire_today"):
+                # 旧配置兜底：每晚过期「七天前那批」，批大小=每日获得量（默认120）。
                 gain = self._daily_gain()
                 left = bal
                 for i in range(ed + 1):
@@ -2628,7 +2727,7 @@ class App(tk.Tk):
                     self.ledger.setdefault(note, []).append({
                         "id": "b%012x" % time.time_ns(),
                         "date": (expire_d - datetime.timedelta(days=ed)).isoformat(),
-                        "amount": amt, "expire": expire_d.isoformat(),
+                        "amount": amt, "expire": expire_d.isoformat() + " 23:59",
                         "remaining": amt, "op_id": "", "src": "migrate"})
                     left = round(left - amt, 2)
                 if left > 0.004:  # 余额超窗口：并入最近批（最后一批）
@@ -2640,7 +2739,7 @@ class App(tk.Tk):
                 self.ledger.setdefault(note, []).append({
                     "id": "b%012x" % time.time_ns(),
                     "date": today.isoformat(), "amount": round(bal, 2),
-                    "expire": (today + datetime.timedelta(days=ed)).isoformat(),
+                    "expire": (today + datetime.timedelta(days=ed)).isoformat() + " 23:59",
                     "remaining": round(bal, 2), "op_id": "", "src": "migrate"})
 
     def _today_real_delta(self, note=None):
@@ -3068,24 +3167,17 @@ class App(tk.Tk):
         except Exception:
             pass
 
-    def _on_expire_today_toggle(self, row):
-        """勾选/取消「今晚12点有过期的秒点」时重建该号的期初批次。
+    def _rebuild_manual_expire_batches(self, row):
+        """按用户手填的「即将过期秒点 + 到期时间」重建该号期初批次。
 
-        勾选：把当前余额按「七天前那批」口径拆成批次——每晚过期一批、大小=每日
-        获得量（默认120），今晚先过期七天前那批；不再均分7份。
-        取消：整批视为今天获得，有效期后过期。
-        只重建 src=migrate 的期初批次，不动用户手动记的 login/quick/adjust 批次。
+        只重建 src=migrate 的期初批次，不动 login/quick/adjust 等真实流水。
+        总余额保持不变：到期批次取用户填的点数，剩余部分按今天获得、有效期后过期。
         """
-        if getattr(self, "_binding_saves", False):
-            return
         note = row.note_var.get().strip()
         if not note:
             return
         ed = self._ledger_expiry_days()
         today = datetime.date.today()
-        gain = self._daily_gain()
-        # 只重建「期初批次」(src=migrate)：金额取现有期初批次的剩余总额，
-        # 不碰用户手动记的 login/quick/adjust，避免把整笔余额重复算成期初。
         all_b = self.ledger.get(note, [])
         kept = [b for b in all_b if b.get("src") != "migrate"]
         bal = round(sum(float(b.get("remaining", 0) or 0)
@@ -3094,44 +3186,139 @@ class App(tk.Tk):
             self.ledger[note] = kept
             self._auto_save()
             return
+        try:
+            amt = max(0.0, float(row.expire_amount_var.get() or 0))
+        except Exception:
+            amt = 0.0
+        exp = _parse_expire_at(row.expire_at_var.get())
         fresh = []
-        if bool(row.expire_today_var.get()):
-            left = bal
-            for i in range(ed + 1):
-                if left <= 0.004:
-                    break
-                amt = round(min(gain, left), 2)
-                expire_d = today + datetime.timedelta(days=i)
-                fresh.append({
-                    "id": "b%012x" % (time.time_ns() + i),
-                    "date": (expire_d - datetime.timedelta(days=ed)).isoformat(),
-                    "amount": amt, "expire": expire_d.isoformat(),
-                    "remaining": amt, "op_id": "", "src": "migrate"})
-                left = round(left - amt, 2)
-            if left > 0.004 and fresh:
-                fresh[-1]["amount"] = round(fresh[-1]["amount"] + left, 2)
-                fresh[-1]["remaining"] = round(fresh[-1]["remaining"] + left, 2)
-        else:
+        left = bal
+        if amt > 0.004 and exp is not None:
+            amt = round(min(amt, bal), 2)
             fresh.append({
                 "id": "b%012x" % time.time_ns(),
-                "date": today.isoformat(), "amount": round(bal, 2),
-                "expire": (today + datetime.timedelta(days=ed)).isoformat(),
-                "remaining": round(bal, 2), "op_id": "", "src": "migrate"})
+                "date": (exp.date() - datetime.timedelta(days=ed)).isoformat(),
+                "amount": amt, "expire": exp.strftime("%Y-%m-%d %H:%M"),
+                "remaining": amt, "op_id": "", "src": "migrate"})
+            left = round(bal - amt, 2)
+        if left > 0.004:
+            # 剩余部分不能比用户填的那批更早到期，至少留到次日之后
+            rest_expire = today + datetime.timedelta(days=ed)
+            if exp is not None:
+                rest_expire = max(rest_expire, exp.date() + datetime.timedelta(days=1))
+            fresh.append({
+                "id": "b%012x" % (time.time_ns() + 1),
+                "date": today.isoformat(), "amount": round(left, 2),
+                "expire": rest_expire.isoformat() + " 23:59",
+                "remaining": round(left, 2), "op_id": "", "src": "migrate"})
         self.ledger[note] = kept + fresh
         self._auto_save()
         try:
             self._refresh_overview()
         except Exception:
             pass
+        try:
+            self._refresh_today_panel()
+        except Exception:
+            pass
+
+    def _on_manual_expire_edit(self, row):
+        """手填点数/日期失焦或选中日期后：规范化显示并重建台账。"""
+        if getattr(self, "_binding_saves", False):
+            return
+        try:
+            amt = max(0.0, float(row.expire_amount_var.get() or 0))
+        except Exception:
+            amt = 0.0
+        raw_at = str(row.expire_at_var.get() or "").strip()
+        exp = _parse_expire_at(raw_at)
+        if amt > 0.004 and exp is None:
+            try:
+                self.save_status_var.set("⚠ 到期时间格式应为 2026-12-14 23:59，已按今天 23:59 处理")
+            except Exception:
+                pass
+            exp = datetime.datetime.combine(datetime.date.today(), datetime.time(23, 59))
+        self._binding_saves = True
+        try:
+            row.expire_amount_var.set("%g" % amt)
+            if exp is not None:
+                row.expire_at_var.set(exp.strftime("%Y-%m-%d %H:%M"))
+        finally:
+            self._binding_saves = False
+        self._rebuild_manual_expire_batches(row)
+
+    def _open_expire_calendar(self, row):
+        """轻量日期选择器：选日期后自动补 23:59，不依赖第三方日历控件。"""
+        initial = _parse_expire_at(row.expire_at_var.get()) or datetime.datetime.now()
+        win = tk.Toplevel(self)
+        win.title("选择到期日期")
+        win.configure(bg=C_SURFACE)
+        win.resizable(False, False)
+        state = {"y": initial.year, "m": initial.month}
+
+        head = tk.Frame(win, bg=C_SURFACE)
+        head.pack(fill="x", padx=10, pady=(10, 4))
+        title = tk.Label(head, text="", bg=C_SURFACE, fg=C_PRIMARY,
+                         font=(FONT, 10, "bold"), width=18)
+        title.pack(side="left", expand=True)
+        ttk.Button(head, text="‹", width=3, style="Ghost.TButton",
+                   command=lambda: self._shift_expire_month(state, title, grid, -1)
+                   ).pack(side="left")
+        ttk.Button(head, text="›", width=3, style="Ghost.TButton",
+                   command=lambda: self._shift_expire_month(state, title, grid, 1)
+                   ).pack(side="left")
+        grid = tk.Frame(win, bg=C_SURFACE)
+        grid.pack(padx=10, pady=(0, 10))
+
+        def pick(day):
+            val = datetime.date(state["y"], state["m"], day).isoformat() + " 23:59"
+            row.expire_at_var.set(val)
+            win.destroy()
+            self._on_manual_expire_edit(row)
+
+        self._render_expire_calendar(state, title, grid, pick)
+        _center_window(win, parent=self)
+
+    def _shift_expire_month(self, state, title, grid, step):
+        m = state["m"] + step
+        y = state["y"]
+        if m < 1:
+            m, y = 12, y - 1
+        elif m > 12:
+            m, y = 1, y + 1
+        state["y"], state["m"] = y, m
+        self._render_expire_calendar(state, title, grid, getattr(self, "_expire_day_pick", None))
+
+    def _render_expire_calendar(self, state, title, grid, pick):
+        # 保存当前回调，供上/下月按钮重绘时继续用
+        if pick is not None:
+            self._expire_day_pick = pick
+        pick = getattr(self, "_expire_day_pick", None)
+        for w in grid.winfo_children():
+            w.destroy()
+        title.configure(text="%d年%d月" % (state["y"], state["m"]))
+        for i, wd in enumerate(("一", "二", "三", "四", "五", "六", "日")):
+            tk.Label(grid, text=wd, bg=C_SURFACE, fg=C_MUTED,
+                     font=(FONT, 9), width=3).grid(row=0, column=i, pady=(0, 2))
+        for ri, week in enumerate(calendar.monthcalendar(state["y"], state["m"]), start=1):
+            for ci, day in enumerate(week):
+                if day == 0:
+                    continue
+                ttk.Button(grid, text=str(day), width=3, style="Ghost.TButton",
+                           command=lambda d=day: pick(d) if pick else None
+                           ).grid(row=ri, column=ci, padx=1, pady=1)
 
     def _bind_row_saves(self, row):
-        for var in (row.note_var, row.bal_var, row.login_var):
+        for var in (row.note_var, row.bal_var, row.login_var,
+                    row.expire_amount_var, row.expire_at_var):
             if var is not None:
                 var.trace_add("write", self._schedule_save)
-        exp_var = getattr(row, "expire_today_var", None)
-        if exp_var is not None:
-            exp_var.trace_add("write", self._schedule_save)
-            exp_var.trace_add("write", lambda *a, rr=row: self._on_expire_today_toggle(rr))
+        # 手填过期点数/日期：失焦或回车后重建该号期初批次
+        for entry in (getattr(row, "expire_amount_entry", None),
+                      getattr(row, "expire_at_entry", None)):
+            if entry is not None:
+                entry.bind("<FocusOut>", lambda e, rr=row: self._on_manual_expire_edit(rr))
+                entry.bind("<Return>", lambda e, rr=row: (self._on_manual_expire_edit(rr), "break")[1])
         # 手动改「当前秒点」失焦时：差额记一笔调整、台账同步加减
         if getattr(row, "bal_entry", None) is not None:
             row.bal_entry.bind("<FocusOut>", lambda e, rr=row: self._on_balance_edit(rr))
@@ -4040,9 +4227,13 @@ class App(tk.Tk):
         self._refresh_quick_hint()
 
     # ---- 账号行管理 ----
-    def add_row(self, role, idx, note, balance, login_claimed, expire_today=False):
+    def add_row(self, role, idx, note, balance, login_claimed,
+                expire_amount=0, expire_at=""):
         row = AccountRow(self.acc_list, role, idx, note, balance, login_claimed,
-                         on_delete=lambda r=None: None, expire_today=expire_today)
+                         on_delete=lambda r=None: None,
+                         expire_amount=expire_amount, expire_at=expire_at,
+                         on_expire_change=self._on_manual_expire_edit,
+                         on_pick_expire_date=self._open_expire_calendar)
         row.frame.pack(fill="x", pady=4)
         if role == "small":
             row.frame.configure  # noqa
@@ -4157,6 +4348,8 @@ class App(tk.Tk):
             "start_bal": {a["note"]: float(a["balance"]) for a in accounts},
             "start_login": {a["note"]: int(a.get("login_claimed", 0)) for a in accounts},
             "expire_today": {a["note"]: bool(a.get("expire_today", False)) for a in accounts},
+            "expire_amount": {a["note"]: float(a.get("expire_amount", 0) or 0) for a in accounts},
+            "expire_at": {a["note"]: str(a.get("expire_at", "") or "") for a in accounts},
             "login_cap": int(p["login_days_cap"]),
             "login_bonus": float(p["login_bonus"]),
             "packed_on_start": bool(self.pack_today_var.get()),
@@ -4459,7 +4652,9 @@ class App(tk.Tk):
             today = datetime.date.today()
             for b in mb[-80:]:
                 try:
-                    exp = datetime.date.fromisoformat(b["expire"])
+                    exp = _expire_date(b["expire"])
+                    if exp is None:
+                        continue
                     left = (exp - today).days
                     if b.get("revoked"):
                         status = "已撤回（不计入）"
@@ -4469,7 +4664,7 @@ class App(tk.Tk):
                         status = "⚠今天到期"
                     else:
                         status = "%d天后到期" % left
-                    lines.append("  %s  复制「%s」由 %s 贡献  +%g 点  → 到期 %s 00:00（%s）" % (
+                    lines.append("  %s  复制「%s」由 %s 贡献  +%g 点  → 到期 %s 23:59（%s）" % (
                         b.get("date", ""), b.get("name", ""), b.get("from", ""),
                         float(b["amount"]), exp.isoformat(), status))
                 except Exception:
@@ -4858,16 +5053,26 @@ class App(tk.Tk):
         self.rows = []
         self.small_counter = 0
         has_big = False
+        # 旧配置只有「今晚过期」勾选框：迁移成等价的手填值（每日获得量/今晚23:59）
+        prm = dict(DEFAULTS)
+        prm.update(data.get("params", {}) or {})
+        legacy_gain = _daily_gain(prm)
+        legacy_at = datetime.date.today().isoformat() + " 23:59"
         for a in data["accounts"]:
+            amt = a.get("expire_amount", None)
+            at = a.get("expire_at", "") or ""
+            if amt is None and a.get("expire_today"):
+                amt = legacy_gain
+                at = at or legacy_at
             if a["role"] == "big":
                 self.add_row("big", 0, a["note"], a["balance"], a.get("login_claimed", 0),
-                             expire_today=a.get("expire_today", False))
+                             expire_amount=amt or 0, expire_at=at)
                 has_big = True
             else:
                 self.small_counter += 1
                 nr = self.add_row("small", self.small_counter,
                                   a["note"], a["balance"], a.get("login_claimed", 0),
-                                  expire_today=a.get("expire_today", False))
+                                  expire_amount=amt or 0, expire_at=at)
                 btn = nr.frame.grid_slaves(row=0, column=7)
                 if btn:
                     btn[0].configure(command=lambda rr=nr: self.delete_row(rr))
@@ -4904,6 +5109,23 @@ class App(tk.Tk):
             self.ledger = led
         else:
             self._migrate_ledger(data)
+        # 旧勾选框用户：把界面里的手填值校准为台账中最早那笔期初批次的真实剩余/到期
+        legacy_by_note = {str(a.get("note") or "").strip(): a
+                          for a in data.get("accounts", []) or []
+                          if a.get("expire_amount", None) is None and a.get("expire_today")}
+        for r in self.rows:
+            note = r.note_var.get().strip()
+            if note not in legacy_by_note:
+                continue
+            batches = [b for b in self.ledger.get(note, [])
+                       if b.get("src") == "migrate"
+                       and float(b.get("remaining", 0) or 0) > 0.004]
+            if not batches:
+                continue
+            batches.sort(key=lambda b: str(b.get("expire", "")))
+            first = batches[0]
+            r.expire_amount_var.set("%g" % float(first.get("remaining", 0) or 0))
+            r.expire_at_var.set(str(first.get("expire", ""))[:16])
         self.ledger_settle_date = data.get("ledger_settle_date")
         # 恢复两个执行状态开关
         self.today_done_var.set(bool(data.get("today_done", False)))

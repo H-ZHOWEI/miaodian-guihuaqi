@@ -1,9 +1,9 @@
 {
-  "version": "1.24.13",
+  "version": "1.24.14",
   "download_url": "https://raw.githubusercontent.com/H-ZHOWEI/miaodian-guihuaqi/main/dist/%E7%A7%92%E7%82%B9%E8%A7%84%E5%88%92%E5%99%A8.exe",
-  "notes": "修复「今日执行」表格数字被裁：240 点只显示「0 点」、净变动 +40 被裁成 +4。给净变动/当前余额列设最小宽度，今日动作列按列宽换行，长文案不再挤占数字列，余额与净变动完整显示。",
-  "sha256": "240e4a21047ebd4db5ab34f7079577438b8a9c3c4c5752b90ea0779fba7d9114",
-  "size": 11057036,
+  "notes": "修复 v1.24.13 启动即报错退出（bad option -minwidth）：Tkinter 列宽兜底参数改为正确的 minsize（4 处），保留数字列 92/64/86px 最小宽度与动作列按列宽换行效果；回退 v1.25.0/v1.25.1，本版不含每批过期明细视图，余额/台账/方案逻辑不变。",
+  "sha256": "62798ae8d0dbdc31f37d6c38b51fce21c0f7ab27f79b8eca2af01bce8db4148c",
+  "size": 11057441,
   "pub_date": "2026-12-08",
   "mandatory": false
 }

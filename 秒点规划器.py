@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.25.6"
+VERSION = "1.25.7"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -2604,7 +2604,7 @@ class App(tk.Tk):
         })
 
     def _ledger_add(self, note, amount, date=None, op_id=None, src=""):
-        """新增一笔秒点批次：获得日=date（默认今天），过期日=date+有效期。"""
+        """新增一笔秒点批次：获得日=date（默认今天），到期=date+有效期 当天 23:59。"""
         try:
             amount = float(amount)
         except Exception:
@@ -2616,7 +2616,7 @@ class App(tk.Tk):
         batches.append({
             "id": "b%012x" % time.time_ns(),
             "date": d.isoformat(), "amount": round(amount, 2),
-            "expire": (d + datetime.timedelta(days=self._ledger_expiry_days())).isoformat(),
+            "expire": (d + datetime.timedelta(days=self._ledger_expiry_days())).isoformat() + " 23:59",
             "remaining": round(amount, 2),
             "op_id": op_id or "", "src": src,
         })

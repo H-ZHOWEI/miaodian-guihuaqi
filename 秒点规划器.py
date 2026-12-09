@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.25.5"
+VERSION = "1.25.6"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1974,6 +1974,9 @@ class App(tk.Tk):
         self.undo_btn = ttk.Button(qbtns, text="↩ 撤回今天的记录",
                                    command=self.on_undo_quick)
         self.undo_btn.grid(row=1, column=1, columnspan=2, sticky="ew")
+        self.manual_adjust_btn = ttk.Button(
+            qbtns, text="手工补记（+/-秒点）", command=self._open_manual_adjust)
+        self.manual_adjust_btn.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(4, 0))
         qhint = tk.Frame(qbox, bg=C_SURFACE)
         qhint.pack(fill="x", padx=16, pady=(0, 10))
         # 上次复制记一笔：哪个号复制了大号哪个作品（跨天保留、撤回后自动回退）
@@ -2245,10 +2248,50 @@ class App(tk.Tk):
         if not check_only:
             self.after(30000, self._tick_today)
 
+    def _today_panel_fingerprint(self):
+        """今日页显示内容的快照；内容没变就不重建控件，避免定时刷新时画面抽搐。"""
+        now = datetime.date.today()
+        plan = getattr(self, "adopted_plan", None)
+        fp = [now.isoformat(), "no-plan"]
+        if plan:
+            try:
+                pstart = datetime.date(int(plan["year"]), int(plan["month"]), int(plan["start_day"]))
+                pend = datetime.date(int(plan["year"]), int(plan["month"]), int(plan["end_day"]))
+                actions = plan.get("actions", {})
+                if now < pstart:
+                    fp = [now.isoformat(), "before", pstart.isoformat()]
+                elif now > pend:
+                    fp = [now.isoformat(), "after", pend.isoformat()]
+                else:
+                    all_notes = [r.note_var.get().strip() or r.role_var.get()
+                                 for r in getattr(self, "rows", [])]
+                    soon = soon_expire_batches(getattr(self, "ledger", {}), all_notes,
+                                               today=now, within=3)
+                    exp_sig = tuple((s["note"], s["total"], s["soonest"]) for s in soon)
+                    daily = []
+                    for r in getattr(self, "rows", []):
+                        note = r.note_var.get().strip() or r.role_var.get()
+                        try:
+                            bal = float(r.bal_var.get() or 0)
+                        except ValueError:
+                            bal = 0.0
+                        daily.append((note, repr(actions.get(str(now.day), {})),
+                                      round(self._today_real_delta(note), 2), round(bal, 2),
+                                      note == self.quick_note_var.get()))
+                    fp = [now.isoformat(), "active", pstart.isoformat(), pend.isoformat(),
+                          exp_sig, tuple(daily)]
+            except Exception:
+                fp = [now.isoformat(), "bad-plan"]
+        return tuple(fp)
+
     def _refresh_today_panel(self):
         self._refresh_overview()
         if not hasattr(self, "today_lines"):
             return
+        fp = self._today_panel_fingerprint()
+        if getattr(self, "_today_fingerprint", None) == fp:
+            return
+        self._today_fingerprint = fp
         for c in list(self.today_lines.winfo_children()):
             c.destroy()
         plan = getattr(self, "adopted_plan", None)
@@ -3701,6 +3744,8 @@ class App(tk.Tk):
             delta = 0.0
         if reason.startswith("已点赞"):
             return "like"
+        if reason.startswith("手工补记"):
+            return "manual"
         if reason.startswith("发布应用"):
             return "publish"
         if reason.startswith("打包-"):
@@ -3944,6 +3989,108 @@ class App(tk.Tk):
         self._auto_save()
         self._refresh_quick_hint("已记录：%s 打包 -%g 点；如实际没打包成功，请点「↩ 撤回」。" % (note, cost))
 
+    def _open_manual_adjust(self):
+        """手工补记一笔真实发生的加/减秒点（用于记错天数、漏记后端费等意外情况）。"""
+        notes = [r.note_var.get().strip() or r.role_var.get()
+                 for r in getattr(self, "rows", [])]
+        if not notes:
+            messagebox.showwarning("没有账号", "请先在「设置」里添加账号。", parent=self)
+            return
+        win = tk.Toplevel(self)
+        win.title("手工补记秒点")
+        win.configure(bg=C_SURFACE)
+        win.transient(self)
+        win.grab_set()
+        win.resizable(False, False)
+        body = tk.Frame(win, bg=C_SURFACE)
+        body.pack(fill="both", expand=True, padx=18, pady=14)
+
+        tk.Label(body, text="补记一笔真实发生的秒点变动", bg=C_SURFACE, fg=C_INK,
+                 font=(FONT, 11, "bold")).grid(row=0, column=0, columnspan=2,
+                                               sticky="w", pady=(0, 2))
+        tk.Label(body, text="用于记错每日奖励天数、漏记复制后的后端扣费等；会正常计入余额、流水和方案统计。",
+                 bg=C_SURFACE, fg=C_MUTED, font=(FONT, 9),
+                 wraplength=360, justify="left").grid(row=1, column=0, columnspan=2,
+                                                      sticky="w", pady=(0, 10))
+
+        note_var = tk.StringVar(value=self.quick_note_var.get() or notes[0])
+        dir_var = tk.StringVar(value="增加秒点（+）")
+        amt_var = tk.StringVar(value="100")
+        reason_var = tk.StringVar(value="补记每日登录奖励")
+
+        def field(row, label, widget):
+            tk.Label(body, text=label, bg=C_SURFACE, fg=C_MUTED,
+                     font=(FONT, 9)).grid(row=row, column=0, sticky="w", pady=4)
+            widget.grid(row=row, column=1, sticky="ew", pady=4)
+
+        field(2, "账号", ttk.Combobox(body, textvariable=note_var, values=notes,
+                                     state="readonly", width=26))
+        field(3, "方向", ttk.Combobox(body, textvariable=dir_var,
+                                     values=["增加秒点（+）", "扣减秒点（-）"],
+                                     state="readonly", width=26))
+        amount_entry = ttk.Entry(body, textvariable=amt_var, width=28)
+        field(4, "点数", amount_entry)
+        reason_box = ttk.Combobox(
+            body, textvariable=reason_var, width=26,
+            values=["补记每日登录奖励", "补扣复制产生的后端费", "补记点赞收益",
+                    "补扣打包消耗", "其他（请填写原因）"])
+        field(5, "原因", reason_box)
+        tk.Label(body, text="增加：生成一批新秒点，按有效期到期；扣减：从最早到期的批次先扣。",
+                 bg=C_SURFACE, fg=C_MUTED, font=(FONT, 8),
+                 wraplength=360, justify="left").grid(row=6, column=0, columnspan=2,
+                                                      sticky="w", pady=(8, 2))
+        body.columnconfigure(1, weight=1)
+
+        bfr = tk.Frame(win, bg=C_SURFACE)
+        bfr.pack(fill="x", padx=18, pady=(0, 14))
+
+        def submit():
+            note = note_var.get().strip()
+            r = self._find_row_by_note(note)
+            if r is None:
+                messagebox.showwarning("账号无效", "请选择一个有效账号。", parent=win)
+                return
+            try:
+                amt = round(float(amt_var.get().strip()), 2)
+            except Exception:
+                messagebox.showwarning("点数无效", "请填写有效的点数，例如 100 或 20。", parent=win)
+                return
+            if amt <= 0:
+                messagebox.showwarning("点数无效", "点数必须大于 0；增减方向请用上面的「方向」选择。", parent=win)
+                return
+            reason = reason_var.get().strip()
+            if not reason or reason.startswith("其他"):
+                messagebox.showwarning("请填写原因", "请填写这笔补记的原因，方便以后核对。", parent=win)
+                return
+            delta = amt if dir_var.get().startswith("增加") else -amt
+            try:
+                cur = float(r.bal_var.get() or 0)
+            except ValueError:
+                cur = 0.0
+            real = delta
+            if r.role != "big" and cur + delta < 0:
+                real = round(-cur, 2)
+            if cur + real < 0 and not messagebox.askyesno(
+                    "会变成负数",
+                    "补记后余额会变成 %g 点（负数）。仍要记录吗？" % round(cur + real, 2),
+                    parent=win):
+                return
+            op = self._log_manual(note, real, "手工补记%+g（%s）" % (real, reason))
+            if op is None:
+                messagebox.showerror("记录失败", "没有找到对应账号，记录未保存。", parent=win)
+                return
+            self._auto_save()
+            self._refresh_quick_hint(
+                "已手工补记：%s %+g 点（%s）；已计入流水，如记错可点「↩ 撤回今天的记录」。"
+                % (note, real, reason))
+            win.destroy()
+
+        ttk.Button(bfr, text="取消", command=win.destroy).pack(side="right", padx=(8, 0))
+        ttk.Button(bfr, text="记入流水", style="Primary.TButton",
+                   command=submit).pack(side="right")
+        amount_entry.focus_set()
+        _center_window(win, parent=self)
+
     def on_quick_like(self):
         """已点赞20次：选中账号按 like_gain×like_per_day 加秒点，记7天到期。每号每天一次。"""
         note = self.quick_note_var.get()
@@ -4104,7 +4251,7 @@ class App(tk.Tk):
             ts = str(head.get("ts", ""))[11:16] or "—"
             kind = self._op_kind(head)
             kind_cn = {"like": "点赞", "copy": "复制", "publish": "发布",
-                       "pack": "打包"}.get(kind, kind)
+                       "pack": "打包", "manual": "补记"}.get(kind, kind)
             total = 0.0
             for e in es:
                 try:

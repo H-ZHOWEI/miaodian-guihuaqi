@@ -1,9 +1,9 @@
 {
-  "version": "1.25.8",
+  "version": "1.25.9",
   "download_url": "https://raw.githubusercontent.com/H-ZHOWEI/miaodian-guihuaqi/main/dist/%E7%A7%92%E7%82%B9%E8%A7%84%E5%88%92%E5%99%A8.exe",
-  "notes": "快捷操作区「当前账号流水明细」不再浪费空间：原因完整显示（原来截断成12字省略号）、显示条数从6笔提高到16笔，把面板下方空间真正用来展示流水。",
-  "sha256": "9195dc51ac408a44c6b0b194a1291ab06c1405d0b1ea9be2b6a40790aa49e1b8",
-  "size": 11071566,
+  "notes": "修复「3天内到期·优先用」卡片漏报手填的即将过期秒点：改为「设置页手填字段 + 台账真实批次」合并统计，一填就显示；到期日已过的手填记录下次打开时自动清零清空，并清掉对应台账批次。",
+  "sha256": "41217a2b1d7f9e9d6616f65cc12addb71259e19860db184ab08a8442f4e5c45a",
+  "size": 11075039,
   "pub_date": "2026-12-10",
   "mandatory": false
 }

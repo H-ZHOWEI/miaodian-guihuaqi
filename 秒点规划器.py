@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.25.8"
+VERSION = "1.25.9"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1454,9 +1454,22 @@ class AccountRow:
         # 用户手填的「最近一笔即将过期秒点」：点数 + 到期日期时间（默认 23:59）
         self.expire_amount_var = tk.StringVar(value=str(expire_amount or 0))
         initial_expire = _parse_expire_at(expire_at)
-        if initial_expire is None or initial_expire.date() < datetime.date.today():
-            initial_expire = datetime.datetime.combine(datetime.date.today(), datetime.time(23, 59))
-        self.expire_at_var = tk.StringVar(value=initial_expire.strftime("%Y-%m-%d %H:%M"))
+        # 只有真正没填（空/无法解析）时才给默认今天 23:59；
+        # 已填的过去日期要原样保留，交给 _purge_expired_expire_fields 统一清理，
+        # 否则加载时改成今天会让过期记录永远残留、且被误判成「今晚到期」。
+        if initial_expire is None:
+            raw = str(expire_at or "").strip()
+            if raw:
+                # 有值但解析不了：原样保留，purge 会清掉
+                self.expire_at_var = tk.StringVar(value=raw)
+            else:
+                initial_expire = datetime.datetime.combine(
+                    datetime.date.today(), datetime.time(23, 59))
+                self.expire_at_var = tk.StringVar(
+                    value=initial_expire.strftime("%Y-%m-%d %H:%M"))
+        else:
+            self.expire_at_var = tk.StringVar(
+                value=initial_expire.strftime("%Y-%m-%d %H:%M"))
         self._last_valid_expire_at = self.expire_at_var.get()
         self.on_expire_change = on_expire_change
         self.on_pick_expire_date = on_pick_expire_date
@@ -1754,6 +1767,81 @@ class App(tk.Tk):
             value_label.configure(cursor="hand2")
         return card
 
+    def _soon_expire(self, notes=None, today=None, within=3):
+        """统一的「最近 within 天内到期」数据源（快到期卡片/方案/提示共用）。
+
+        合并两个来源，按账号去重：
+          1) 台账里 within 天内到期、remaining>0 的非 migrate 真实批次
+             （登录奖励、快捷操作、手工补记产生，反映真实扣减池）；
+          2) 设置页手填的「即将过期秒点 + 到期时间」（用户看得见、能直接改，权威）。
+
+        台账的 migrate 期初批次就是由手填字段生成的，跳过以免与手填字段重复计数。
+        这样：用户一填字段，卡片立刻提醒；真实流水批次快到期也不会漏。
+        返回结构与 soon_expire_batches 一致。
+        """
+        today = today or datetime.date.today()
+        if notes is None:
+            notes = [(r.note_var.get().strip() or r.role_var.get())
+                     for r in getattr(self, "rows", [])]
+        note_set = set(n for n in (notes or []) if n)
+        by_note = {}
+
+        # 来源1：台账里非 migrate 的真实批次
+        for note in note_set:
+            picked = []
+            total = 0.0
+            soonest = None
+            for b in (getattr(self, "ledger", {}) or {}).get(note, []):
+                if b.get("src") == "migrate":
+                    continue   # 与手填字段重复，跳过
+                ed = _expire_date(b.get("expire"))
+                if ed is None:
+                    continue
+                left = (ed - today).days
+                if left < 0 or left >= within:
+                    continue
+                amt = float(b.get("remaining", 0) or 0)
+                if amt <= 0.004:
+                    continue
+                picked.append({"expire": b["expire"], "amount": round(amt, 2),
+                               "left": left, "src": b.get("src", "")})
+                total += amt
+                if soonest is None or left < soonest:
+                    soonest = left
+            if picked and total > 0.004:
+                by_note[note] = {"note": note, "total": round(total, 2),
+                                 "soonest": soonest, "batches": picked}
+
+        # 来源2：设置页手填字段（权威，覆盖同账号 migrate 表示）
+        for r in getattr(self, "rows", []):
+            note = r.note_var.get().strip() or r.role_var.get()
+            if not note or note not in note_set:
+                continue
+            try:
+                amt = max(0.0, float(r.expire_amount_var.get() or 0))
+            except (TypeError, ValueError):
+                amt = 0.0
+            if amt <= 0.004:
+                continue
+            exp = _parse_expire_at(r.expire_at_var.get())
+            if exp is None:
+                continue
+            left = (exp.date() - today).days
+            if left < 0 or left >= within:
+                continue
+            ent = by_note.setdefault(note, {"note": note, "total": 0.0,
+                                            "soonest": left, "batches": []})
+            ent["batches"].append({"expire": exp.strftime("%Y-%m-%d %H:%M"),
+                                   "amount": round(amt, 2), "left": left,
+                                   "src": "manual"})
+            ent["total"] = round(ent["total"] + amt, 2)
+            if ent["soonest"] is None or left < ent["soonest"]:
+                ent["soonest"] = left
+
+        out = [v for v in by_note.values() if v["total"] > 0.004]
+        out.sort(key=lambda x: (x["soonest"], x["note"]))
+        return out
+
     def _refresh_metrics(self):
         """4 个指标卡（真实记账口径）：今日净变动 / 3天内到期优先用 / 打包机会 / 风险。"""
         if not hasattr(self, "metric_delta_var"):
@@ -1768,7 +1856,7 @@ class App(tk.Tk):
         # 3天内到期：显示「最近三天有秒点要过期的账号」，提醒优先用这些号，别浪费
         all_notes = [r.note_var.get().strip() or r.role_var.get()
                      for r in getattr(self, "rows", [])]
-        soon = soon_expire_batches(getattr(self, "ledger", {}), all_notes, today=today, within=3)
+        soon = self._soon_expire(all_notes, today=today, within=3)
         self._metric_soon = soon
         if soon:
             role_by_note = {r.note_var.get().strip() or r.role_var.get(): r.role
@@ -2162,8 +2250,7 @@ class App(tk.Tk):
         # 3 天内到期：从真实批次台账统计，提醒优先用这些号（没用掉会流失）
         all_notes = [r.note_var.get().strip() or r.role_var.get()
                      for r in getattr(self, "rows", [])]
-        soon = soon_expire_batches(getattr(self, "ledger", {}), all_notes,
-                                   today=today, within=3)
+        soon = self._soon_expire(all_notes, today=today, within=3)
         if soon:
             bits = []
             for s in soon:
@@ -2265,8 +2352,7 @@ class App(tk.Tk):
                 else:
                     all_notes = [r.note_var.get().strip() or r.role_var.get()
                                  for r in getattr(self, "rows", [])]
-                    soon = soon_expire_batches(getattr(self, "ledger", {}), all_notes,
-                                               today=now, within=3)
+                    soon = self._soon_expire(all_notes, today=now, within=3)
                     exp_sig = tuple((s["note"], s["total"], s["soonest"]) for s in soon)
                     daily = []
                     for r in getattr(self, "rows", []):
@@ -2328,8 +2414,7 @@ class App(tk.Tk):
             lines = []
             all_notes = [r.note_var.get().strip() or r.role_var.get()
                          for r in getattr(self, "rows", [])]
-            soon = soon_expire_batches(getattr(self, "ledger", {}), all_notes,
-                                       today=day_obj, within=3)
+            soon = self._soon_expire(all_notes, today=day_obj, within=3)
             if not soon:
                 return lines
             # 醒目总提示：一眼看出该优先用哪些号
@@ -3018,6 +3103,51 @@ class App(tk.Tk):
             self._auto_save()
         return changed
 
+    def _purge_expired_expire_fields(self):
+        """启动/跨天时清理设置页里「到期日已过」的手填即将过期记录。
+
+        场景：用户填了「80点 / 2026-12-09 23:59」，到了 12-10 这条记录已失效，
+        自动把该账号行的「即将过期秒点」清零、「到期时间」清空，并同步把台账里
+        对应的、已过期的 migrate 期初批次 remaining 归零（结算通常已清，这里兜底）。
+        这样过期记录不会一直残留，快到期提醒也不会把已过期的数据算进去。
+        只清提醒字段、不动账号真实余额。返回是否有改动。
+        """
+        today = datetime.date.today()
+        changed = False
+        for r in getattr(self, "rows", []):
+            raw_at = str(r.expire_at_var.get() or "").strip()
+            if not raw_at:
+                continue
+            exp = _parse_expire_at(raw_at)
+            # 解析失败（残留脏数据）或到期日已过：都清掉；只有有效的未来日期保留
+            if exp is not None and exp.date() >= today:
+                continue
+            # 到期日已过：清空手填字段（不触发保存回调，最后统一落盘）
+            self._binding_saves = True
+            try:
+                try:
+                    amt = float(r.expire_amount_var.get() or 0)
+                except (TypeError, ValueError):
+                    amt = 0.0
+                if abs(amt) > 0.004:
+                    r.expire_amount_var.set("0")
+                r.expire_at_var.set("")
+                r._last_valid_expire_at = ""
+            finally:
+                self._binding_saves = False
+            note = r.note_var.get().strip() or r.role_var.get()
+            for b in (getattr(self, "ledger", {}) or {}).get(note, []):
+                if b.get("src") != "migrate":
+                    continue
+                ed = _expire_date(b.get("expire"))
+                if (ed is not None and ed < today
+                        and float(b.get("remaining", 0) or 0) > 0.004):
+                    b["remaining"] = 0.0
+            changed = True
+        if changed:
+            self._auto_save()
+        return changed
+
     def _advance_balances(self):
         """真实记账模式（只扣不加）：把各号余额按「真实台账」推进到今天。
 
@@ -3028,6 +3158,9 @@ class App(tk.Tk):
         同一天只结算一次（水位 ledger_settle_date）；关软件多天再打开按天补算。
         """
         today = datetime.date.today()
+        # 先清掉设置页里到期日已过的手填记录（如填了12-09、今天12-10），
+        # 必须放在水位判断 return 之前，保证今天已结算过时也能清理
+        self._purge_expired_expire_fields()
         fee = float(self._read_param("backend_projects", DEFAULTS["backend_projects"])) * \
             float(self._read_param("backend_per_day", DEFAULTS["backend_per_day"]))
         self._fix_small_negatives()   # 无条件修正存量小号负数（旧版误扣后端费）
@@ -3596,7 +3729,7 @@ class App(tk.Tk):
         # 快到期优先：账号起点换成最早到期的号（作品仍按上次顺延）
         all_notes = [r.note_var.get().strip() or r.role_var.get()
                      for r in getattr(self, "rows", [])]
-        soon = soon_expire_batches(getattr(self, "ledger", {}), all_notes, within=3)
+        soon = self._soon_expire(all_notes, within=3)
         start = priority_start_note(smalls, soon, within=3)
         if start in smalls:
             si = smalls.index(start)
@@ -3673,7 +3806,7 @@ class App(tk.Tk):
         is_big = bool(r and r.role == "big")
         priority_txt = ""
         if note:
-            soon = soon_expire_batches(getattr(self, "ledger", {}), [note], within=3)
+            soon = self._soon_expire([note], within=3)
             if soon:
                 priority_txt = ("★ 优先提醒：%s 有秒点即将到期（大号），请优先打包、升级项目。" % note
                                 if is_big else
@@ -4551,7 +4684,7 @@ class App(tk.Tk):
         small_notes = [r.note_var.get().strip() or r.role_var.get()
                        for r in self.rows if r.role == "small"]
         all_notes = [r.note_var.get().strip() or r.role_var.get() for r in self.rows]
-        soon = soon_expire_batches(self.ledger, all_notes, within=3)
+        soon = self._soon_expire(all_notes, within=3)
         self.ctx["start_note"] = priority_start_note(small_notes, soon, within=3)
         self.ctx["soon_expire"] = soon
         p["plan_days"] = self.ctx["plan_days"]

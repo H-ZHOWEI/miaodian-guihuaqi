@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.25.11"
+VERSION = "1.25.12"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1567,7 +1567,16 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("%s v%s" % (APP_NAME, VERSION))
-        self.geometry("1000x880")
+        # 默认按接近全屏的大窗口打开（用户常用尺寸），但不超出屏幕可用区域
+        try:
+            sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+            w = min(1300, max(940, sw - 80))
+            h = min(930, max(820, sh - 120))
+            x = max(0, (sw - w) // 2)
+            y = max(0, (sh - h) // 2 - 20)
+            self.geometry("%dx%d+%d+%d" % (w, h, x, y))
+        except Exception:
+            self.geometry("1300x930")
         self.minsize(940, 820)
         self.rows = []
         self.small_counter = 0
@@ -1593,7 +1602,16 @@ class App(tk.Tk):
         self._build_style()
         self._build_ui()
         self._auto_load()   # 启动自动恢复上次配置（无则用默认）
-        _center_window(self, parent=None, width=1000, height=880)  # 首次打开居中屏幕
+        # 按上面自适应的大窗口尺寸居中（不再用旧的固定 1000x880 覆盖）
+        try:
+            self.update_idletasks()
+            _cur = self.geometry()
+            _m = re.match(r"(\d+)x(\d+)", _cur)
+            _cw = int(_m.group(1)) if _m else 1300
+            _ch = int(_m.group(2)) if _m else 930
+        except Exception:
+            _cw, _ch = 1300, 930
+        _center_window(self, parent=None, width=_cw, height=_ch)
         # 今日执行面板：每 30 秒与窗口重新获得焦点时按系统日期自动刷新
         self._today_key = datetime.date.today().isoformat()
         self._refresh_today_panel()
@@ -2798,6 +2816,78 @@ class App(tk.Tk):
             rest = round(rest - take, 2)
             used.append({"id": b["id"], "amt": round(take, 2)})
         return used
+
+    def _consume_expire_field(self, note, need):
+        """用户主动消耗秒点时，先从该号手填的「即将过期秒点」池扣（平台先扣快过期的）。
+
+        返回 (实际从这个池扣掉的点数, 该池原到期时间字符串)；剩余部分再由台账 FIFO
+        承担。这样用户一操作，「3天内到期·优先用」卡片 / 设置页手填值 / 方案提醒就
+        同步反映真实剩余，不会出现「已经用掉了却还显示即将过期」的过时数据。
+        用 _binding_saves 保护，避免改字段时触发重建/保存回调的循环。
+        """
+        try:
+            need = round(float(need or 0), 2)
+        except (TypeError, ValueError):
+            return (0.0, "")
+        if need <= 0.004 or not note:
+            return (0.0, "")
+        r = self._find_row_by_note(note)
+        if r is None:
+            return (0.0, "")
+        try:
+            amt = float(r.expire_amount_var.get() or 0)
+        except (TypeError, ValueError):
+            amt = 0.0
+        if amt <= 0.004:
+            return (0.0, "")
+        old_at = str(r.expire_at_var.get() or "").strip()
+        exp = _parse_expire_at(old_at)
+        if exp is None or exp.date() < datetime.date.today():
+            return (0.0, "")   # 无有效未来到期日，不视为快过期池
+        take = round(min(amt, need), 2)
+        left = round(amt - take, 2)
+        self._binding_saves = True
+        try:
+            r.expire_amount_var.set("%g" % left)
+            if left <= 0.004:
+                r.expire_at_var.set("")
+                r._last_valid_expire_at = ""
+        finally:
+            self._binding_saves = False
+        # 同步重建 migrate 期初批次，使台账与手填字段保持一致
+        try:
+            self._rebuild_manual_expire_batches(r)
+        except Exception:
+            pass
+        return (take, old_at)
+
+    def _restore_expire_field(self, note, amount, expire_at):
+        """撤回操作时，把此前从「即将过期秒点」池扣掉的量按原到期日加回。"""
+        try:
+            amount = round(float(amount or 0), 2)
+        except (TypeError, ValueError):
+            return
+        if amount <= 0.004 or not note:
+            return
+        r = self._find_row_by_note(note)
+        if r is None:
+            return
+        try:
+            amt = float(r.expire_amount_var.get() or 0)
+        except (TypeError, ValueError):
+            amt = 0.0
+        self._binding_saves = True
+        try:
+            r.expire_amount_var.set("%g" % round(amt + amount, 2))
+            if expire_at:
+                r.expire_at_var.set(expire_at)
+                r._last_valid_expire_at = expire_at
+        finally:
+            self._binding_saves = False
+        try:
+            self._rebuild_manual_expire_batches(r)
+        except Exception:
+            pass
 
     def _ledger_restore(self, used):
         """撤回时把当初扣掉的量补回原批次（同日内精确还原）。"""
@@ -4122,11 +4212,17 @@ class App(tk.Tk):
             self.change_log[-1]["work_name"] = work_name
         # 台账：加秒点记新批次；扣秒点从最快到期的批次扣（撤回可精确回补）
         # 用 real_delta：小号扣减不足时按实际扣的数记账，避免台账多扣
+        # 用户主动消耗时先从「即将过期秒点」池扣（先扣快过期的），剩余再走台账 FIFO
         if real_delta > 0.004:
             self._ledger_add(note, real_delta, op_id=op_id, src="quick")
         elif real_delta < -0.004:
+            taken, taken_at = self._consume_expire_field(note, -real_delta)
+            if taken > 0.004:
+                self.change_log[-1]["expire_field_taken"] = round(taken, 2)
+                self.change_log[-1]["expire_field_at"] = taken_at
+            rest = round(-real_delta - taken, 2)
             self.change_log[-1]["consumed"] = self._ledger_consume(
-                note, -real_delta, consumer=reason)
+                note, rest, consumer=reason)
         if big_gain > 0:
             expire_days = int(self._read_param("expiry_days", DEFAULTS["expiry_days"]))
             self.manual_batches.append({
@@ -4138,6 +4234,11 @@ class App(tk.Tk):
             })
         # 记完一笔就立刻重绘今日页：余额列是静态 Label，不重绘就得切页才看到变化
         self._refresh_today_panel()
+        # 同步刷新顶部指标卡（含「3天内到期·优先用」），让即将过期秒点随操作即时更新
+        try:
+            self._refresh_overview()
+        except Exception:
+            pass
         return op_id
 
     def on_publish_app(self):
@@ -4548,6 +4649,12 @@ class App(tk.Tk):
             self._ledger_remove_op(e.get("op_id"))
         for e in related:
             self._ledger_restore(e.get("consumed"))
+        # 从「即将过期秒点」池扣掉的量按原到期日加回，保持手填字段与台账一致
+        for e in related:
+            took = float(e.get("expire_field_taken", 0) or 0)
+            if took > 0.004:
+                self._restore_expire_field(e.get("note", ""), took,
+                                           e.get("expire_field_at", ""))
         # 大号收款批次作废（明细里仍可见，标注已撤回）
         for b in getattr(self, "manual_batches", []):
             if str(b.get("op_id") or "") in op_ids:
@@ -4584,6 +4691,10 @@ class App(tk.Tk):
         self._auto_save()
         extra = ("；" + "，".join(tips)) if tips else ""
         self._refresh_today_panel()   # 撤回改了余额，立即重绘今日页（与快捷操作一致）
+        try:
+            self._refresh_overview()   # 同步刷新顶部指标卡（即将过期秒点随撤回还原）
+        except Exception:
+            pass
         self._refresh_quick_hint("已撤回：%s（原记录保留，明细中可核对反向流水）%s。"
                                  % (str(picked[0].get("reason", ""))[:30], extra))
 

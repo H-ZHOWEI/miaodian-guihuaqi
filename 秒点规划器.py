@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.25.7"
+VERSION = "1.25.8"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -3640,7 +3640,9 @@ class App(tk.Tk):
             self.acct_flow_var.set(head + "\n  还没有逐笔流水；采用方案跨天或点快捷操作后会记录。")
             return
         lines = [head]
-        shown = entries[:6]
+        # 这块区域给足空间：完整显示最近 16 笔（原来只显示 6 笔且原因截断），
+        # 让面板下方的空间真正用来展示流水，不再大块留白。
+        shown = entries[:16]
         for e, d in shown:
             oid = str(e.get("op_id") or "")
             seqmark = "seq%s" % e.get("seq")
@@ -3654,8 +3656,7 @@ class App(tk.Tk):
             else:
                 mark = ""
             reason = str(e.get("reason", "") or str(e.get("direction", "")))
-            if len(reason) > 12:
-                reason = reason[:11] + "…"
+            # 原因完整显示，不再截断成 12 字；靠标签的 wraplength 自动换行铺满宽度。
             lines.append("  %s %s %+g%s" % (
                 self._flow_stamp(e), reason, d, mark))
         if len(entries) > len(shown):

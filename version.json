@@ -1,9 +1,9 @@
 {
-  "version": "1.25.10",
+  "version": "1.25.11",
   "download_url": "https://raw.githubusercontent.com/H-ZHOWEI/miaodian-guihuaqi/main/dist/%E7%A7%92%E7%82%B9%E8%A7%84%E5%88%92%E5%99%A8.exe",
-  "notes": "「3天内到期·优先用」卡片改为只显示一个最该优先的号：最快过期的优先，同一天多个号到期则显示其中到期秒点最多的那个；点卡片直接切到该号。方案/今日执行/优先轮换起点仍按完整快到期列表计算，不受影响。",
-  "sha256": "0ca6bddd9f17f8fc10529d514d2a07aa57f4185c61ed144bfd6c6ca1aa2d0e8a",
-  "size": 11074571,
+  "notes": "修复拖动窗口边框卡顿：Configure 事件用 after_idle 合并并对未变化值去重，切断级联；快捷操作 6 个按钮由三列改两列布局，长文字完整显示不被裁切。",
+  "sha256": "fd0ed6295f74c54a677ec75fe4e5bafa15fa7b833a9c1ca796e26746acbadd52",
+  "size": 11075101,
   "pub_date": "2026-12-10",
   "mandatory": false
 }

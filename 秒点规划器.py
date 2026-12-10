@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.25.10"
+VERSION = "1.25.11"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1693,10 +1693,39 @@ class App(tk.Tk):
         content = tk.Frame(canvas, bg=C_BG)
         win_id = canvas.create_window((0, 0), window=content, anchor="nw")
         canvas.configure(yscrollcommand=vbar.set)
-        canvas.bind("<Configure>", lambda e: (canvas.itemconfig(win_id, width=e.width),
-                                             canvas.configure(scrollregion=canvas.bbox("all"))))
-        content.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+
+        # 拖动窗口边框时 Configure 会高频触发；用 after_idle 合并成每帧一次，
+        # 且宽度/区域未变就不重复设置，避免拖动卡顿。
+        state = {"pending": False, "last_w": -1, "last_sr": None}
+
+        def _apply():
+            state["pending"] = False
+            try:
+                w = canvas.winfo_width()
+                if w != state["last_w"]:
+                    state["last_w"] = w
+                    canvas.itemconfig(win_id, width=w)
+                sr = canvas.bbox("all")
+                if sr != state["last_sr"]:
+                    state["last_sr"] = sr
+                    canvas.configure(scrollregion=sr)
+            except Exception:
+                pass
+
+        def _schedule(*a):
+            if state["pending"]:
+                return
+            state["pending"] = True
+            try:
+                canvas.after_idle(_apply)
+            except Exception:
+                state["pending"] = False
+                _apply()
+
+        canvas.bind("<Configure>", _schedule)
+        content.bind("<Configure>", _schedule)
         canvas.bind("<Enter>", lambda e: setattr(self, "_active_canvas", canvas))
+        _schedule()
         return content
 
     def _on_mousewheel(self, e):
@@ -1713,38 +1742,76 @@ class App(tk.Tk):
         不能只用 label 自身宽度：anchor='w' 且未 fill='x' 的标签，其宽度由换行后的
         内容决定，会陷入「越换行越窄、越窄越换行」的死循环，最后挤成一根窄条。
         这里以父容器宽度为准，并同时监听父容器的 Configure，容器变宽/变窄都跟着调。
+
+        拖动窗口边框时 Configure 会高频触发。这里用 after_idle 合并到每帧一次，
+        并且 wraplength 未变化就不重复 configure（configure 会改几何、再触发
+        Configure），切断「Configure→configure→Configure」级联，避免拖动卡顿。
         """
-        def _apply(lb, res):
+        state = {"pending": False, "last": None}
+
+        def _apply():
+            state["pending"] = False
             try:
-                parent = lb.master
+                parent = label.master
                 pw = parent.winfo_width() if parent is not None else 0
-                own = lb.winfo_width()
+                own = label.winfo_width()
                 base = max(pw, own)   # 父容器宽度优先；自身若已撑满则相同
                 if base > 40:
-                    lb.configure(wraplength=max(80, int(base - res)))
+                    want = max(80, int(base - reserve))
+                    if want != state["last"]:
+                        state["last"] = want
+                        label.configure(wraplength=want)
             except Exception:
                 pass
 
-        label.bind("<Configure>", lambda e, lb=label, res=reserve: _apply(lb, res))
+        def _schedule(*a):
+            if state["pending"]:
+                return
+            state["pending"] = True
+            try:
+                label.after_idle(_apply)
+            except Exception:
+                state["pending"] = False
+                _apply()
+
+        label.bind("<Configure>", _schedule)
         try:
-            label.master.bind("<Configure>",
-                              lambda e, lb=label, res=reserve: _apply(lb, res))
+            label.master.bind("<Configure>", _schedule)
         except Exception:
             pass
+        _schedule()
         return label
 
     def _fit_grid_wrap(self, label, reserve=4):
         """grid 单元格内的换行：label 用 sticky='ew' 撑满单元格后，
         自身宽度即列宽（列宽由 grid 分配、并有 minsize 兜底，不由内容决定），
         按它设 wraplength 稳定、不会陷入越换越窄的循环。"""
-        def _apply(lb, res):
+        state = {"pending": False, "last": None}
+
+        def _apply():
+            state["pending"] = False
             try:
-                w = lb.winfo_width()
+                w = label.winfo_width()
                 if w > 60:
-                    lb.configure(wraplength=max(60, int(w - res)))
+                    want = max(60, int(w - reserve))
+                    if want != state["last"]:
+                        state["last"] = want
+                        label.configure(wraplength=want)
             except Exception:
                 pass
-        label.bind("<Configure>", lambda e, lb=label, res=reserve: _apply(lb, res))
+
+        def _schedule(*a):
+            if state["pending"]:
+                return
+            state["pending"] = True
+            try:
+                label.after_idle(_apply)
+            except Exception:
+                state["pending"] = False
+                _apply()
+
+        label.bind("<Configure>", _schedule)
+        _schedule()
         return label
 
     def _metric_card(self, parent, col, title, var, color, command=None):
@@ -2045,27 +2112,27 @@ class App(tk.Tk):
         self.quick_combo.bind("<<ComboboxSelected>>", lambda e: self._refresh_work_combo())
         qbtns = tk.Frame(qbox, bg=C_SURFACE)
         qbtns.pack(fill="x", padx=16, pady=(0, 6))
-        # 两行网格排列：避免五个按钮挤成一行把宽度撑爆，
-        # 网格空间不足时会把左边「今日执行」卡片压窄、文字被截断
-        qbtns.columnconfigure((0, 1, 2), weight=1, uniform="qb")
+        # 两列网格：每列给足宽度，长文字（如「已打包（-打包消耗）」）完整显示不被裁；
+        # 三列均分时列宽不够会把按钮文字尾部截掉。
+        qbtns.columnconfigure((0, 1), weight=1, uniform="qb")
         self.publish_btn = ttk.Button(qbtns, text="发布应用（-20）",
                                       command=self.on_publish_app)
         self.publish_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
         self.pack_btn = ttk.Button(qbtns, text="已打包（-打包消耗）",
                                    command=self.on_quick_pack)
-        self.pack_btn.grid(row=0, column=1, sticky="ew", padx=(0, 4), pady=(0, 4))
+        self.pack_btn.grid(row=0, column=1, sticky="ew", pady=(0, 4))
         self.like_btn = ttk.Button(qbtns, text="已点赞20次",
                                    command=self.on_quick_like)
-        self.like_btn.grid(row=0, column=2, sticky="ew", pady=(0, 4))
+        self.like_btn.grid(row=1, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
         self.copy_btn = ttk.Button(qbtns, text="已复制作品",
                                    command=self.on_quick_copy)
-        self.copy_btn.grid(row=1, column=0, sticky="ew", padx=(0, 4))
+        self.copy_btn.grid(row=1, column=1, sticky="ew", pady=(0, 4))
         self.undo_btn = ttk.Button(qbtns, text="↩ 撤回今天的记录",
                                    command=self.on_undo_quick)
-        self.undo_btn.grid(row=1, column=1, columnspan=2, sticky="ew")
+        self.undo_btn.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self.manual_adjust_btn = ttk.Button(
             qbtns, text="手工补记（+/-秒点）", command=self._open_manual_adjust)
-        self.manual_adjust_btn.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+        self.manual_adjust_btn.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         qhint = tk.Frame(qbox, bg=C_SURFACE)
         qhint.pack(fill="x", padx=16, pady=(0, 10))
         # 上次复制记一笔：哪个号复制了大号哪个作品（跨天保留、撤回后自动回退）

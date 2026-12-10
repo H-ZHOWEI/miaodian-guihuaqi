@@ -1,9 +1,9 @@
 {
-  "version": "1.25.9",
+  "version": "1.25.10",
   "download_url": "https://raw.githubusercontent.com/H-ZHOWEI/miaodian-guihuaqi/main/dist/%E7%A7%92%E7%82%B9%E8%A7%84%E5%88%92%E5%99%A8.exe",
-  "notes": "修复「3天内到期·优先用」卡片漏报手填的即将过期秒点：改为「设置页手填字段 + 台账真实批次」合并统计，一填就显示；到期日已过的手填记录下次打开时自动清零清空，并清掉对应台账批次。",
-  "sha256": "41217a2b1d7f9e9d6616f65cc12addb71259e19860db184ab08a8442f4e5c45a",
-  "size": 11075039,
+  "notes": "「3天内到期·优先用」卡片改为只显示一个最该优先的号：最快过期的优先，同一天多个号到期则显示其中到期秒点最多的那个；点卡片直接切到该号。方案/今日执行/优先轮换起点仍按完整快到期列表计算，不受影响。",
+  "sha256": "0ca6bddd9f17f8fc10529d514d2a07aa57f4185c61ed144bfd6c6ca1aa2d0e8a",
+  "size": 11074571,
   "pub_date": "2026-12-10",
   "mandatory": false
 }

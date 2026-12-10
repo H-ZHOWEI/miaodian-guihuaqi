@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.25.9"
+VERSION = "1.25.10"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1857,17 +1857,18 @@ class App(tk.Tk):
         all_notes = [r.note_var.get().strip() or r.role_var.get()
                      for r in getattr(self, "rows", [])]
         soon = self._soon_expire(all_notes, today=today, within=3)
-        self._metric_soon = soon
-        if soon:
+        # 只显示最快过期的一个账号：先按到期天数升序（越快越优先），
+        # 同一天有多个号时按到期秒点数降序取最多的那个。
+        pick = min(soon, key=lambda s: (s["soonest"], -s["total"])) if soon else None
+        self._metric_soon = [pick] if pick else []
+        if pick:
             role_by_note = {r.note_var.get().strip() or r.role_var.get(): r.role
                             for r in getattr(self, "rows", [])}
-            lines = []
-            for s in soon:
-                when = ("今晚" if s["soonest"] == 0 else
-                        "明天" if s["soonest"] == 1 else "%d天后" % s["soonest"])
-                action = "大号：优先打包、升级项目" if role_by_note.get(s["note"]) == "big" else "小号：优先复制"
-                lines.append("%s %g点(%s)\n%s" % (s["note"], s["total"], when, action))
-            self.metric_expire_var.set("\n".join(lines) + "\n点卡片切换优先账号")
+            when = ("今晚" if pick["soonest"] == 0 else
+                    "明天" if pick["soonest"] == 1 else "%d天后" % pick["soonest"])
+            action = "大号：优先打包、升级项目" if role_by_note.get(pick["note"]) == "big" else "小号：优先复制"
+            self.metric_expire_var.set("%s %g点(%s)\n%s\n点卡片切到该账号" % (
+                pick["note"], pick["total"], when, action))
         else:
             self.metric_expire_var.set("3天内无到期")
 

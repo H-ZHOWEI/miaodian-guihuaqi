@@ -16,5 +16,6 @@
   "homepage": "https://github.com/H-ZHOWEI/miaodian-guihuaqi",
   "fallback": {
     "pc": "dist/秒点规划器.exe"
-  }
+  },
+  "release_date": "2026-12-03"
 }

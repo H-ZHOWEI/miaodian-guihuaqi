@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.25.12"
+VERSION = "1.25.13"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1871,6 +1871,20 @@ class App(tk.Tk):
         note_set = set(n for n in (notes or []) if n)
         by_note = {}
 
+        # 当前余额映射（v1.25.13）：即将过期秒点不可能超过账号可用余额。
+        # "只扣不加"模式下，登录奖励/点赞只建"到期计划批次"、余额不自动增加，
+        # 日积月累台账待过期池会虚高（实测余额260、3天内到期却累计280）。
+        # 这里取每个号的实时余额，最后统一把快到期点数裁剪到余额上限。
+        bal_map = {}
+        for r in getattr(self, "rows", []):
+            nk = r.note_var.get().strip() or r.role_var.get()
+            if not nk:
+                continue
+            try:
+                bal_map[nk] = float(r.bal_var.get() or 0)
+            except (TypeError, ValueError, AttributeError):
+                bal_map[nk] = None
+
         # 来源1：台账里非 migrate 的真实批次
         for note in note_set:
             picked = []
@@ -1923,6 +1937,32 @@ class App(tk.Tk):
             if ent["soonest"] is None or left < ent["soonest"]:
                 ent["soonest"] = left
 
+        # 关键约束（v1.25.13）：一个号最多只能过期它当前拥有的秒点。
+        # 台账待过期池因"只扣不加"会虚高，这里按到期先后裁剪到余额上限，
+        # 让卡片/今日提醒/方案的数字与「可用余额」自洽，不再出现
+        # 「余额260却显示过期280」这种不可能的情况。
+        for note, ent in by_note.items():
+            bal = bal_map.get(note)
+            if bal is None or ent["total"] <= bal + 0.004:
+                continue
+            cap = max(0.0, bal)
+            kept = []
+            acc = 0.0
+            for b in sorted(ent["batches"], key=lambda x: (x["left"], x["expire"])):
+                if acc >= cap - 0.004:
+                    break
+                take = round(min(b["amount"], cap - acc), 2)
+                if take <= 0.004:
+                    continue
+                nb = dict(b)
+                nb["amount"] = take
+                kept.append(nb)
+                acc = round(acc + take, 2)
+            ent["batches"] = kept
+            ent["total"] = round(acc, 2)
+            if kept:
+                ent["soonest"] = min(b["left"] for b in kept)
+
         out = [v for v in by_note.values() if v["total"] > 0.004]
         out.sort(key=lambda x: (x["soonest"], x["note"]))
         return out
@@ -1949,10 +1989,10 @@ class App(tk.Tk):
         if pick:
             role_by_note = {r.note_var.get().strip() or r.role_var.get(): r.role
                             for r in getattr(self, "rows", [])}
-            when = ("今晚" if pick["soonest"] == 0 else
-                    "明天" if pick["soonest"] == 1 else "%d天后" % pick["soonest"])
+            when = ("今晚起" if pick["soonest"] == 0 else
+                    "明天起" if pick["soonest"] == 1 else "%d天后起" % pick["soonest"])
             action = "大号：优先打包、升级项目" if role_by_note.get(pick["note"]) == "big" else "小号：优先复制"
-            self.metric_expire_var.set("%s %g点(%s)\n%s\n点卡片切到该账号" % (
+            self.metric_expire_var.set("%s %g点(%s陆续到期)\n%s\n点卡片切到该账号" % (
                 pick["note"], pick["total"], when, action))
         else:
             self.metric_expire_var.set("3天内无到期")
@@ -2506,9 +2546,9 @@ class App(tk.Tk):
             # 醒目总提示：一眼看出该优先用哪些号
             bits = []
             for s in soon:
-                when = ("今天" if s["soonest"] == 0 else
-                        "明天" if s["soonest"] == 1 else "%d天后" % s["soonest"])
-                bits.append("%s %g点（%s到期）" % (s["note"], s["total"], when))
+                when = ("今天起" if s["soonest"] == 0 else
+                        "明天起" if s["soonest"] == 1 else "%d天后起" % s["soonest"])
+                bits.append("%s %g点（%s陆续到期）" % (s["note"], s["total"], when))
             lines.append("★ 优先用这些号的秒点（3天内到期，没用掉会流失）：" +
                          "；".join(bits))
             # 逐笔精确时间：今天/明天到期的具体批次

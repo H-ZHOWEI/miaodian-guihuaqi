@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.25.13"
+VERSION = "1.25.14"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1964,6 +1964,11 @@ class App(tk.Tk):
                 ent["soonest"] = min(b["left"] for b in kept)
 
         out = [v for v in by_note.values() if v["total"] > 0.004]
+        # 最近一天到期点数（v1.25.14）：只统计最早到期那天的批次，
+        # 供卡片按「只看一天」口径显示，不再把3天内陆续到期的都加起来。
+        for v in out:
+            v["day_total"] = round(sum(b["amount"] for b in v["batches"]
+                                       if b["left"] == v["soonest"]), 2)
         out.sort(key=lambda x: (x["soonest"], x["note"]))
         return out
 
@@ -1982,18 +1987,20 @@ class App(tk.Tk):
         all_notes = [r.note_var.get().strip() or r.role_var.get()
                      for r in getattr(self, "rows", [])]
         soon = self._soon_expire(all_notes, today=today, within=3)
-        # 只显示最快过期的一个账号：先按到期天数升序（越快越优先），
-        # 同一天有多个号时按到期秒点数降序取最多的那个。
-        pick = min(soon, key=lambda s: (s["soonest"], -s["total"])) if soon else None
+        # 只显示最近一天到期的一个账号（v1.25.14）：只看「最早到期那天」实际要过期的秒点，
+        # 不把3天内陆续到期的加起来。先按到期天数升序（越快越优先），
+        # 同一天有多个号时按那天到期秒点数降序取最多的那个。
+        pick = min(soon, key=lambda s: (s["soonest"], -s.get("day_total", 0))) if soon else None
         self._metric_soon = [pick] if pick else []
         if pick:
             role_by_note = {r.note_var.get().strip() or r.role_var.get(): r.role
                             for r in getattr(self, "rows", [])}
-            when = ("今晚起" if pick["soonest"] == 0 else
-                    "明天起" if pick["soonest"] == 1 else "%d天后起" % pick["soonest"])
+            when = ("今晚" if pick["soonest"] == 0 else
+                    "明天" if pick["soonest"] == 1 else "%d天后" % pick["soonest"])
             action = "大号：优先打包、升级项目" if role_by_note.get(pick["note"]) == "big" else "小号：优先复制"
-            self.metric_expire_var.set("%s %g点(%s陆续到期)\n%s\n点卡片切到该账号" % (
-                pick["note"], pick["total"], when, action))
+            day_amt = pick.get("day_total", pick["total"])
+            self.metric_expire_var.set("%s %g点(%s到期)\n%s\n点卡片切到该账号" % (
+                pick["note"], day_amt, when, action))
         else:
             self.metric_expire_var.set("3天内无到期")
 
@@ -2543,13 +2550,14 @@ class App(tk.Tk):
             soon = self._soon_expire(all_notes, today=day_obj, within=3)
             if not soon:
                 return lines
-            # 醒目总提示：一眼看出该优先用哪些号
+            # 醒目总提示：一眼看出该优先用哪些号（只看最近一天要过期的秒点）
             bits = []
             for s in soon:
-                when = ("今天起" if s["soonest"] == 0 else
-                        "明天起" if s["soonest"] == 1 else "%d天后起" % s["soonest"])
-                bits.append("%s %g点（%s陆续到期）" % (s["note"], s["total"], when))
-            lines.append("★ 优先用这些号的秒点（3天内到期，没用掉会流失）：" +
+                when = ("今天" if s["soonest"] == 0 else
+                        "明天" if s["soonest"] == 1 else "%d天后" % s["soonest"])
+                day_amt = s.get("day_total", s["total"])
+                bits.append("%s %g点（%s到期）" % (s["note"], day_amt, when))
+            lines.append("★ 优先用这些号的秒点（最近一天到期，没用掉就流失）：" +
                          "；".join(bits))
             # 逐笔精确时间：今天/明天到期的具体批次
             for r in getattr(self, "rows", []):

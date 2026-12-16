@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.25.15"
+VERSION = "1.25.16"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -1591,6 +1591,9 @@ class App(tk.Tk):
         self.quick_note_var = tk.StringVar(value="")  # 快捷操作当前选中的账号备注
         self.detail_group_var = tk.StringVar(value="day")   # 逐笔核对：按日期 / 按账号
         self.detail_scope_var = tk.StringVar(value="done")  # 逐笔核对：只看已发生 / 全部
+        # 加减明细【四】实际流水：两级筛选（先账号，再该账号下的操作大类）
+        self.detail_account_var = tk.StringVar(value="全部账号")
+        self.detail_cat_var = tk.StringVar(value="全部操作")
         self.today_done_var = tk.BooleanVar(value=False)  # 今天是否已全部操作过
         self.pack_today_var = tk.BooleanVar(value=False)  # 起始日是否打包
         self.save_status_var = tk.StringVar(value="")
@@ -5065,6 +5068,91 @@ class App(tk.Tk):
         s = getattr(self, "detail_scope_var", None)
         return (g.get() if g else "day", s.get() if s else "done")
 
+    # 流水操作大类：把 direction/reason 归一成十来个用户看得懂的类别，用于明细筛选
+    FLOW_CATEGORY_ORDER = [
+        "登录奖励", "点赞", "复制扣款", "复制收款", "发布应用", "打包",
+        "后端费", "到期流失", "手工补记", "手动调整", "撤回", "方案推进/回退", "其它",
+    ]
+
+    def _flow_category(self, e):
+        """单条流水 -> 操作大类（互斥，顺序匹配）。"""
+        reason = str(e.get("reason", "") or "")
+        direction = str(e.get("direction", "") or "")
+        source = str(e.get("source", "") or "")
+        if e.get("void"):
+            return "其它"
+        if source == "undo" or direction == "撤回" or "撤回" in reason:
+            return "撤回"
+        if source == "adjust" or direction == "手动调整" or "手动调整" in reason:
+            return "手动调整"
+        if "手工补记" in reason:
+            return "手工补记"
+        if "后端" in reason:
+            return "后端费"
+        if "到期" in reason or "过期" in reason or "流失" in reason:
+            return "到期流失"
+        if "打包" in reason:
+            return "打包"
+        if "发布" in reason:
+            return "发布应用"
+        if "收款" in reason:
+            return "复制收款"
+        if "复制" in reason:
+            return "复制扣款"
+        if "点赞" in reason:
+            return "点赞"
+        if "登录" in reason:
+            return "登录奖励"
+        if direction in ("推进", "回退"):
+            return "方案推进/回退"
+        return "其它"
+
+    def _detail_accounts(self):
+        """明细账号下拉选项：当前界面账号优先，再补历史流水里出现过的账号。"""
+        out = []
+        for r in getattr(self, "rows", []):
+            n = r.note_var.get().strip() or r.role_var.get()
+            if n and n not in out:
+                out.append(n)
+        for e in (getattr(self, "change_log", []) or []):
+            n = str(e.get("note", "") or "")
+            if n and n not in out:
+                out.append(n)
+        return out
+
+    def _filtered_change_log(self):
+        """按【账号 -> 操作大类】两级筛选实际流水，返回 (筛选后列表, 账号, 大类)。"""
+        log = getattr(self, "change_log", []) or []
+        acc = getattr(self, "detail_account_var", None)
+        acc = acc.get() if acc else "全部账号"
+        cat = getattr(self, "detail_cat_var", None)
+        cat = cat.get() if cat else "全部操作"
+        out = []
+        for e in log:
+            if acc != "全部账号" and str(e.get("note", "") or "") != acc:
+                continue
+            if cat != "全部操作" and self._flow_category(e) != cat:
+                continue
+            out.append(e)
+        return out, acc, cat
+
+    def _on_detail_account_changed(self, *args):
+        """账号变了：把「操作」下拉收敛到该账号实际出现过的大类，并重置为全部操作。"""
+        acc = getattr(self, "detail_account_var", None)
+        acc = acc.get() if acc else "全部账号"
+        log = getattr(self, "change_log", []) or []
+        cats = set()
+        for e in log:
+            if acc != "全部账号" and str(e.get("note", "") or "") != acc:
+                continue
+            cats.add(self._flow_category(e))
+        opts = [c for c in self.FLOW_CATEGORY_ORDER if c in cats]
+        self.detail_cat_var.set("全部操作")
+        cb = getattr(self, "detail_cat_cb", None)
+        if cb is not None:
+            cb["values"] = ["全部操作"] + opts
+        self._refresh_detail_text()
+
     def _current_plan_day(self, plan):
         """方案推进到哪一天（今天/昨天收盘），用于「只看已发生」过滤。"""
         if not plan:
@@ -5212,17 +5300,32 @@ class App(tk.Tk):
                                           mark))
                             base = bal
 
-        # ---- 四、实际加减记录（推进/回退时真实改了多少） ----
+        # ---- 四、实际加减记录（推进/回退时真实改了多少）----
+        # v1.25.16：支持「先选账号 → 再选操作大类」两级筛选，避免所有账号流水混在一起太杂。
         lines.append("")
         lines.append("【四】软件实际加减记录（每日推进 / 自动登录 / 快捷操作 / 撤回时真实改到余额上的数）")
+        log_all = getattr(self, "change_log", None) or []
+        shown_log, f_acc, f_cat = self._filtered_change_log()
+        filt = []
+        if f_acc != "全部账号":
+            filt.append("账号=%s" % f_acc)
+        if f_cat != "全部操作":
+            filt.append("操作=%s" % f_cat)
+        if filt:
+            lines.append("  当前筛选：%s ｜ 命中 %d 条（全部 %d 条）" %
+                         (" · ".join(filt), len(shown_log), len(log_all)))
+        else:
+            lines.append("  当前筛选：全部账号 · 全部操作 ｜ 共 %d 条" % len(log_all))
         lines.append("  说明：撤回不删除原记录，而是另记一笔「撤回」反向流水；两笔净额为 0，便于逐笔核对。")
         lines.append("-" * W)
-        log = getattr(self, "change_log", None)
-        if not isinstance(log, list) or not log:
+        if not isinstance(log_all, list) or not log_all:
             lines.append("  （暂无记录。采用方案后跨天，或勾选/取消「今天已操作」，这里会逐条记录。）")
             lines.append("  提示：旧版本采用或手工填写的余额没有逐笔记录，属正常现象。")
+        elif not shown_log:
+            lines.append("  （该筛选条件下没有流水，请换账号或操作类型。）")
         else:
-            for e in log[-80:]:
+            tail = shown_log[-80:]
+            for e in tail:
                 try:
                     lines.append("  %s  %s月%s日  %-10s %+8s 点  %s → %s  [%s]  %s%s" % (
                         e.get("ts", ""), plan.get("month", "") if plan else "",
@@ -5235,7 +5338,12 @@ class App(tk.Tk):
                         ("  ⚠负" if float(e.get("after", 0)) < 0 else "")))
                 except Exception:
                     continue
-            lines.append("  （仅显示最近 80 条，共 %d 条存档。）" % len(log))
+            if len(shown_log) > 80:
+                lines.append("  （仅显示最近 80 条，当前筛选命中 %d 条，全部 %d 条存档。）" %
+                             (len(shown_log), len(log_all)))
+            else:
+                lines.append("  （当前筛选命中 %d 条，全部 %d 条存档。）" %
+                             (len(shown_log), len(log_all)))
         lines.append("")
 
         # ---- 五、大号收款批次（快捷操作产生，带7天到期） ----
@@ -5464,6 +5572,27 @@ class App(tk.Tk):
                         command=self._refresh_detail_text).pack(side="left")
         ttk.Radiobutton(trow, text="全部(含未发生)", value="all", variable=self.detail_scope_var,
                         command=self._refresh_detail_text).pack(side="left")
+
+        # v1.25.16：两级筛选——先选账号，再选该账号下出现过的操作大类（联动）
+        frow = tk.Frame(tools, bg=C_SURFACE)
+        frow.pack(fill="x", padx=12, pady=(0, 8))
+        ttk.Label(frow, text="流水筛选：", style="Muted.TLabel").pack(side="left")
+        ttk.Label(frow, text="账号", style="Muted.TLabel").pack(side="left")
+        acc_cb = ttk.Combobox(frow, textvariable=self.detail_account_var,
+                              values=["全部账号"] + self._detail_accounts(),
+                              state="readonly", width=18)
+        acc_cb.pack(side="left", padx=(4, 10))
+        acc_cb.bind("<<ComboboxSelected>>", self._on_detail_account_changed)
+        ttk.Label(frow, text="操作", style="Muted.TLabel").pack(side="left")
+        cat_cb = ttk.Combobox(frow, textvariable=self.detail_cat_var,
+                              values=["全部操作"] + self.FLOW_CATEGORY_ORDER,
+                              state="readonly", width=16)
+        cat_cb.pack(side="left", padx=(4, 8))
+        cat_cb.bind("<<ComboboxSelected>>", self._refresh_detail_text)
+        self.detail_acc_cb = acc_cb
+        self.detail_cat_cb = cat_cb
+        ttk.Label(frow, text="（先选账号，再选操作；只筛选下方【四】实际流水）",
+                  style="Muted.TLabel").pack(side="left")
 
         body = tk.Frame(win, bg=C_BG)
         body.pack(fill="both", expand=True, padx=12, pady=12)

@@ -25,7 +25,7 @@ import datetime
 import calendar
 
 APP_NAME = "秒点规划器"
-VERSION = "1.25.14"
+VERSION = "1.25.15"
 APP_VERSION = VERSION   # 版本更新模块使用
 
 # ===== 内置「版本更新」配置 =====
@@ -2559,22 +2559,23 @@ class App(tk.Tk):
                 bits.append("%s %g点（%s到期）" % (s["note"], day_amt, when))
             lines.append("★ 优先用这些号的秒点（最近一天到期，没用掉就流失）：" +
                          "；".join(bits))
-            # 逐笔精确时间：今天/明天到期的具体批次
-            for r in getattr(self, "rows", []):
-                note = r.note_var.get().strip()
-                if not note:
+            # 逐笔明细：每个账号一行，显示「最近一天到期」的合计点数与精确时间，
+            # 与总提示/卡片同口径（单日 + 余额裁剪），避免「总提示 40 点、
+            # 明细却列今天20+明天20」这种到期时间和数量都对不上的情况。
+            for s in soon:
+                note = s["note"]
+                soonest = s["soonest"]
+                when = ("今天" if soonest == 0 else
+                        "明天" if soonest == 1 else "%d天后" % soonest)
+                day_batches = [b for b in s["batches"] if b.get("left") == soonest]
+                if not day_batches:
                     continue
-                for b in self._ledger_active(note):
-                    edate = _expire_date(b.get("expire"))
-                    if edate is None:
-                        continue
-                    rem = float(b.get("remaining", 0) or 0)
-                    if edate == day_obj:
-                        lines.append("  ⚠ %s：%g 点今天到期（%s），没用掉今天就流失！" %
-                                     (note, rem, edate.strftime("%Y-%m-%d")))
-                    elif edate == day_obj + datetime.timedelta(days=1):
-                        lines.append("  ⚠ %s：%g 点明天到期（%s），尽快用掉" %
-                                     (note, rem, edate.strftime("%Y-%m-%d")))
+                day_amt = round(sum(b["amount"] for b in day_batches), 2)
+                exps = sorted((b.get("expire") or "")[:16] for b in day_batches
+                              if b.get("expire"))
+                exp = exps[0] if exps else day_obj.strftime("%Y-%m-%d")
+                lines.append("  ⚠ %s：%g 点%s到期（%s），没用掉就流失！" %
+                             (note, day_amt, when, exp))
             return lines
 
         day_actions = actions.get(str(now.day), {})
